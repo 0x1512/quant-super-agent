@@ -1,6 +1,7 @@
 # secrets & env — never commit
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *token*

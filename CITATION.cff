@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Quant Super Agent: A Verifiable Agentic Quant Research Factory"
+type: software
+authors:
+  - name: Quant Super Agent Contributors
+date-created: 2026-11-19
+license: MIT
+url: "https://github.com/0x1512/quant-super-agent"
+repository-code: "https://github.com/0x1512/quant-super-agent"
+keywords:
+  - agentic AI
+  - quant research
+  - verification
+  - factor mining
+  - fabrication detection
+  - evidence gate
+identifiers:
+  - type: url
+    value: "https://github.com/0x1512/quant-super-agent"
+    recommended: true
