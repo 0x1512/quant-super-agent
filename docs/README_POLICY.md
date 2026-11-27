@@ -14,7 +14,7 @@ and never flow back into the storefront.
 | `docs/CASES.md` | case archive: date, plan fingerprint, reproduce command, full numbers per case | when a case is added |
 | `docs/TOUR_NUMBERS.json` | the machine-regenerable tour baseline; `make tour` re-derives it from artifacts and drift-alarms | `make tour-write` after a pinned run |
 | README **status card** | the storefront's ONLY numeric content: version, suite size, reference-run counts, throughput tier — rendered from `docs/STATUS.json` | only `make release-readme` |
-| `README.dev.md` | dev-facing current status | freely (it is not the storefront) |
+
 
 ## Allowed vs forbidden in the storefront
 
@@ -48,8 +48,9 @@ Internal process:
    measurements?" (constitution: POSITIONING.md 五次纠偏)
 9. **fixed skeleton** — the section structure below; time-bound content
    has no section to live in
-10. **dual README** — `README.md` frozen storefront; `README.dev.md`
-    current status; freeze asserted against the latest snapshot
+10. **dual README** — `README.md` frozen storefront; dev-facing status
+    lives outside the storefront (not committed to the public repo); freeze
+    asserted against the latest snapshot
 
 Presentation:
 

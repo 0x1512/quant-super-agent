@@ -42,3 +42,7 @@ POSITIONING.md
 media/
 *.gif
 storyboard*.png
+
+# local backup of internal dev docs (qsa-internal) — never commit to public repo
+local-internal/
+qsa-internal/

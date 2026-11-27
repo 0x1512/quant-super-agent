@@ -79,8 +79,6 @@ def main() -> int:
         "- Machine-regenerable tour baseline: [TOUR_NUMBERS.json]"
         "(TOUR_NUMBERS.json) — `make tour` re-derives and drift-alarms",
         "- Full evidence inventory: [EVIDENCE.md](EVIDENCE.md)",
-        "- Dev-facing status (may churn freely): [../README.dev.md]"
-        "(../README.dev.md)",
         "",
         "## Reproduce the reference numbers yourself",
         "",
