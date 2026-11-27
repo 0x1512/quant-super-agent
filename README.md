@@ -120,7 +120,7 @@ Numbers live outside the README, machine-regenerated per round: [EVIDENCE.md](do
 - [Thesis](docs/THESIS.md) — the transfer theory: budget equation, propositions, estimator protocol
 - [Fabrication Injection Benchmark](docs/BENCHMARK.md) · [FIB rubrics](docs/RUBRICS.md)
 - [Factor library](docs/FACTOR_LIBRARY.md) — cited factors, residual objective, honest-zero policy
-- [v1.0 scenarios](docs/V1_SCENARIOS.md) · [Roadmap](docs/ROADMAP.md) · dev status: [README.dev.md](README.dev.md) · self-playing demo: [docs/demo_video.html](docs/demo_video.html)
+- [v1.0 scenarios](docs/V1_SCENARIOS.md) · [Roadmap](docs/ROADMAP.md) · self-playing demo: [docs/demo_video.html](docs/demo_video.html)
 
 Everything claimed is reproducible from this repo: a fully offline, deterministic test suite (live count: the tests badge) and a CI matrix across Python 3.10–3.13 that runs the acceptance demos as regression contracts.
 

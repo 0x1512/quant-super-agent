@@ -120,7 +120,7 @@ python -m unittest discover -s tests -v                        # 整套机器契
 - [论题](docs/THESIS.md)——迁移理论：预算方程、命题、估计器协议
 - [注入基准](docs/BENCHMARK.md) · [FIB rubric](docs/RUBRICS.md)
 - [因子库](docs/FACTOR_LIBRARY.md)——引用因子、残差目标、诚实零政策
-- [v1.0 场景](docs/V1_SCENARIOS.md) · [路线图](docs/ROADMAP.md) · 开发状态：[README.dev.md](README.dev.md) · 自演示：[demo_video.html](docs/demo_video.html)
+- [v1.0 场景](docs/V1_SCENARIOS.md) · [路线图](docs/ROADMAP.md) · 自演示：[demo_video.html](docs/demo_video.html)
 
 所有主张都能从本仓复现：完全离线、确定性的测试套件（实时数量见徽章）+ Python 3.10–3.13 CI 矩阵，把验收演示当回归契约跑。
 

@@ -22,7 +22,6 @@ Numbers live in [EVIDENCE](docs/EVIDENCE.md) · [NEWS](docs/NEWS.md) · [CASES](
 - Case archive (dates / fingerprints / reproduce commands): [CASES.md](CASES.md)
 - Machine-regenerable tour baseline: [TOUR_NUMBERS.json](TOUR_NUMBERS.json) — `make tour` re-derives and drift-alarms
 - Full evidence inventory: [EVIDENCE.md](EVIDENCE.md)
-- Dev-facing status (may churn freely): [../README.dev.md](../README.dev.md)
 
 ## Reproduce the reference numbers yourself
 

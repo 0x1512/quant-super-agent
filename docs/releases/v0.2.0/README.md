@@ -259,7 +259,6 @@ The storefront links out; the numbers live here, updated per round:
 - **[docs/CASES.md](docs/CASES.md)** — the case archive (dates, fingerprints, reproduce commands, full numbers)
 - **[docs/STATUS.md](docs/STATUS.md)** — the generated status page (refreshed at each release)
 - **[docs/TOUR_NUMBERS.json](docs/TOUR_NUMBERS.json)** — the machine-regenerable tour baseline (`make tour` re-derives and drift-alarms)
-- **[README.dev.md](README.dev.md)** — dev-facing working status (churns freely; not the storefront)
 
 Everything claimed for the shipped versions is reproducible from this repo: a fully offline, deterministic test suite (live count: the badge above) and a CI matrix across Python 3.10–3.13 that also runs all the acceptance demos as regression contracts — the acceptance tables in [docs/EVIDENCE.md](docs/EVIDENCE.md) map every discipline to its test.
 
