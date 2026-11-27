@@ -590,6 +590,56 @@ only partially vectorized (skew/vol-of-vol/rolling kernels done; the
 long tail of hand-written factor bodies remains stdlib), no expression
 DSL with operator-cache, no incremental replay on data refresh, no GPU.
 
+## v1.7 Third-party engine recomputation (reproducible)
+
+**Scope.** This tests independent recomputation of a simulated portfolio,
+not a fresh production discovery or a live-trading result.
+
+**Object.** `gap_sum_378` (378-day cumulative overnight gap), monthly
+G5−G1 equal-weight long-short, top-300 pinned fixture
+`20210701..20260630` (manifest SHA-256
+`a8a19b58d04618284e8921baa2339b9581a4255687ca6f7d165b13c4cecccb31`).
+The factor card reports 41 active monthly rebalances; the full fixture has
+1210 trading days. 8 bps one-sided nominal fee.
+
+| Implementation | Annualized net | NW Sharpe | Max DD | Cost/fill convention |
+|---|---:|---:|---:|---|
+| In-house (`qsa.pnl` / `qsa.backtest`) | **+19.42%** | 1.54 | -18.69% | costs amortized over 20 sessions |
+| backtrader 1.9.78, same-close (`tools/bench_backtrader.py`) | **+19.14%** | 1.47 | -21.09% | 8 bps charged on each actual fill |
+| In-house, fee set to 0 | +19.53% | 1.55 | -18.65% | no transaction costs |
+| backtrader 1.9.78, fee set to 0 | +19.88% | 1.52 | -20.90% | no transaction costs |
+
+Gross outcomes differ by **0.35 percentage points**; after nominal
+8-bps fees, the independent result differs by **0.28 pp**. These are close
+results, not bit-for-bit equality: cost timing differs, and Backtrader's
+broker accounts for position/cash paths while our independent metric
+function aggregates the two legs separately. The drawdown difference
+(-21.09% vs -18.69%) remains material and is not hidden. This supports
+reproducibility of the positive simulated long-short return, not an
+assertion that the implementations are identical.
+
+An additional execution-timing audit on the independent implementation
+puts same-close at **+19.66%** and next-open at **+17.44%** before costs
+(2.22 pp sensitivity). It is explicitly not the paid Backtrader result;
+that timing sensitivity is why fill convention belongs beside any number.
+
+**Positive absolute-return scan (exploratory, not confirmation).** The
+search script evaluated 24 factors over four fixed windows (96 cells) and
+wrote every cell to `work/positive_case_grid.json`. It found 28 cells with
+positive long-only net annualized return; 11 were also above the equal-
+weight benchmark, and 3 had positive annualized train, validation, and
+OOS partitions. The late window alone contributed 24 of the 28 positive
+cells; its median excess was **-8.44%**. These are post-search selections,
+not a holdout, and are not promoted as robust long-only evidence. The
+showcase therefore uses the pre-existing 41-month `gap_sum_378` long-short
+case for its positive absolute simulated return and labels it simulated.
+
+**Limits.** No market impact, suspension, limit-up/down, financing, or
+short-borrow model. One factor and one fixture. Not an investment return
+claim. Reproduce with `python tools/find_positive_case.py`,
+`python tools/audit_execution_timing.py`, and `python tools/bench_backtrader.py`
+(after installing backtrader); see full logs/JSON under `work/`.
+
 ## What these pilots do NOT show
 
 - No positive alpha discovery in the *production* mining loop yet (its pilots returned honest negatives by design); the ablation's and the calibration sweep's planted worlds are synthetic ground truth, not market alpha.
