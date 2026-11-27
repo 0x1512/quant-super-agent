@@ -15,7 +15,12 @@
 
 PY ?= python3
 
-.PHONY: verify offense offense-full followup mem tour tour-write throughput badge readme-render readme-check release-readme
+.PHONY: verify offense offense-full followup mem tour tour-write throughput badge readme-render readme-check release-readme bootstrap
+
+bootstrap:
+	@echo "Installing git hooks (.githooks/pre-push)..."
+	git config core.hooksPath .githooks
+	@echo "Done. New clones protected against internal-artifact leakage + README convention."
 
 verify:
 	$(PY) -m pytest tests/ -q

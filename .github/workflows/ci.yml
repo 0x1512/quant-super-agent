@@ -19,6 +19,10 @@ jobs:
           python-version: "3.12"
       - name: public-repo hygiene gate (no internal artifacts/paths/identities)
         run: python tools/check_public.py
+      - name: tree hygiene gate (root whitelist, docs bounded, no dead links)
+        run: python tools/check_tree.py
+      - name: dead-link scan (all local MD links must resolve)
+        run: python tools/check_links.py
       - name: storefront policy check (lint + SSOT + freeze)
         run: python tools/check_readme.py
       - name: readme image assets (present, in size bounds, no orphans)
