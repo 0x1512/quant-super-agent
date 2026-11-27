@@ -246,7 +246,7 @@ new machine work can never crowd out the person asking.
 
 ## 2026-11-17 — SUPERAGENT_PLAN2 approved; Wave 1 #1 daemon shipped
 
-User 拍板 (2026-11-16, recorded in [SUPERAGENT_PLAN2.md](SUPERAGENT_PLAN2.md)):
+User 拍板 (2026-11-16, recorded in the internal SUPERAGENT_PLAN2 memo):
 schedule A (Wave 1 = daemon/queue/resume/panel), panel = static
 zero-JS HTML, multi-source = simulated-GitHub-first (offline stub by
 default, real API opt-in), lessons = auto rule-based. Work started
@@ -316,7 +316,7 @@ to the rule verdict. **446 tests green (+11 this round)**.
 
 ## 2026-11-16 — SUPERAGENT_PLAN: the 10 dsh-superagent planes, shipped
 
-Design: [SUPERAGENT_PLAN.md](SUPERAGENT_PLAN.md) (user-approved
+Design: internal SUPERAGENT_PLAN memo (user-approved
 2026-11-16: #1–#9 built; #10 = user-supplied OpenAI-compatible
 gateway, no external vendor dependency). All ten planes are
 mechanical and offline-by-default;

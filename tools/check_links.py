@@ -24,6 +24,11 @@ def find_md_files() -> list[Path]:
     for p in ROOT.rglob("*.md"):
         if any(part in SKIP_DIRS for part in p.parts):
             continue
+        # release snapshots are README copies: their relative links resolve
+        # from the repo root, not from docs/releases/vX/ — skip them here
+        # (the live README.md is checked, which is the source of truth)
+        if "releases" in p.parts:
+            continue
         files.append(p)
     return sorted(files)
 

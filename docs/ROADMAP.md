@@ -221,7 +221,7 @@ resident patrol, worker sessions, multi-order routing + board,
 watchdog, cross-channel continuity, speculative execution, pluggable
 provider — each rebuilt in this repo's register: mechanical, offline by
 default, and verified byte-for-byte where determinism is the claim.
-Design and acceptance table: [SUPERAGENT_PLAN.md](SUPERAGENT_PLAN.md);
+Design and acceptance table: internal SUPERAGENT_PLAN memo;
 per-plane measurements: [NEWS.md](NEWS.md) 2026-11-16 entry.
 
 - `qsa/tasks.py` (#1), `qsa/checkpoint.py` (#2), `qsa/watch.py` (#3),
