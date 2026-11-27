@@ -62,6 +62,9 @@ def main() -> int:
 
     # status page (in-repo, generated — never a CDN live page)
     s = status
+    # The card template uses README-relative links (docs/EVIDENCE.md); inside
+    # docs/STATUS.md those must become same-dir links or they dead-end.
+    card_en = card_text("en").replace("](docs/", "](")
     status_md = "\n".join([
         "# Project status",
         "",
@@ -69,7 +72,7 @@ def main() -> int:
         f"({s['date']})**. This page is the live-ish companion to the",
         "frozen README storefront; numbers here change only at release.",
         "",
-        card_text("en"),
+        card_en,
         "",
         "## Where the fresher numbers live",
         "",

@@ -11,11 +11,11 @@
 ![hero — research orders in, verified reports out](docs/assets/hero.png)
 
 <!-- BEGIN STATUS CARD — rendered from docs/STATUS.json by `make readme-render`; hand edits are overwritten at release -->
-**Release status card — v0.2.0 (2026-11-19)** · machine-generated, frozen until the next release.
+**Release status card — v0.2.0 (2026-11-27)** · machine-generated, frozen until the next release.
 
 | as of v0.2.0 | |
 |---|---|
-| test suite | 544 tests, offline & deterministic — `make verify` (live count: the badge above) |
+| test suite | 576 tests, offline & deterministic — `make verify` (live count: the badge above) |
 | reference full run | 78 candidates → 14 settled orders, minute-level, auto-sized worker crew, on the 300-ticker × 1210-day pinned panel |
 | parallelism | 4.0x parallel vs sequential, byte-identical for any N |
 | conversation | bar-only follow-ups rescore zero rows; universe recomputes finish in tens of seconds |
