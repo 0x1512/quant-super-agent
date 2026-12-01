@@ -352,12 +352,30 @@ class Store:
 
     def acquire_lease(self, order_id: str, worker_id: str, *,
                       ttl_s: float, worktree_path: str | None = None) -> int:
-        """Take (or take OVER) the lease for an order in ONE BEGIN
-        IMMEDIATE transaction. Returns the new fencing_token, monotonic
-        per order: a fresh order starts at 1, every takeover is +1 over
-        the previous holder's token (even after the row expired — the
-        token sequence never rewinds, so an old worker's writes can
-        never be mistaken for the new holder's).
+        """Take (or take OVER) the lease for an order; returns the new
+        fencing_token. Token monotonicity per order (fresh=1, takeover
+        =prev+1, never rewinds) and the double-condition liveness rule
+        live in :meth:`takeover_lease` — same BEGIN IMMEDIATE
+        transaction, this is just the token-only view of its result.
+        (Phase 1 API, kept for every existing caller.)
+        """
+        return self.takeover_lease(order_id, worker_id, ttl_s=ttl_s,
+                                   worktree_path=worktree_path)["token"]
+
+    def takeover_lease(self, order_id: str, worker_id: str, *,
+                       ttl_s: float,
+                       worktree_path: str | None = None) -> dict:
+        """The ATOMIC takeover result; callers MUST branch on ``taken``.
+
+        One BEGIN IMMEDIATE transaction: read the current lease, take it
+        over if and only if it is expired.
+
+        ``taken=False`` means a LIVE lease was found and NOTHING changed
+        — ``token`` is then the CURRENT holder's token, not the
+        caller's, and ``holder`` names the worker still holding it. A
+        late worker heartbeat renewing the lease inside a patrol's
+        sweep→takeover window lands exactly here; recording a takeover
+        without checking ``taken`` writes a false incident (audit F-2).
 
         Liveness is the double condition of the design card: a lease is
         expired only when BOTH heartbeat_at AND expires_at are past
@@ -368,6 +386,15 @@ class Store:
         the write lock at the start; the loser re-reads after the
         winner's commit and sees a live lease (no-op, must retry after
         real expiry).
+
+        Result: ``{"taken": True, "token": new_token, "prev": <previous
+        holder or None>}`` on a takeover — the fencing_token is monotonic
+        per order (fresh order starts at 1, every takeover is +1 over
+        the previous holder's token, even after the row expired — the
+        token sequence never rewinds, so an old worker's writes can
+        never be mistaken for the new holder's) — or ``{"taken": False,
+        "token": <current holder's token>, "holder": <worker>}`` on a
+        refusal.
         """
         def work(cur):
             cur.execute("BEGIN IMMEDIATE")
@@ -394,7 +421,7 @@ class Store:
             return {"taken": True, "token": new_token,
                     "prev": None if row is None else row[0]}
 
-        return self._tx_immediate(work)["token"]
+        return self._tx_immediate(work)
 
     def _tx_immediate(self, fn) -> Any:
         """A BEGIN IMMEDIATE transaction (write-locks at start). fn must

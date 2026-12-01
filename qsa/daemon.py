@@ -245,8 +245,12 @@ class Daemon:
         """v0.3.0 Phase 1 (opt-in via config ``lease_store``): sweep
         expired worker leases and take each over — fencing token +1,
         takeover recorded as an incident with the latest checkpoint seq.
-        No ``lease_store`` in the config: a no-op (legacy behavior
-        bit-identical)."""
+        A lease that a late worker heartbeat revived inside the
+        sweep→takeover window is left alive: the patrol judges by the
+        ATOMIC takeover result (``Store.takeover_lease()['taken']``) and
+        records nothing for a lost race (audit F-2 — no false
+        incidents). No ``lease_store`` in the config: a no-op (legacy
+        behavior bit-identical)."""
         if not self.lease_store_path:
             return []
         if self._lease_store is None:
@@ -260,7 +264,15 @@ class Daemon:
         taken = []
         for lease in store.expired_leases():
             oid = lease["order_id"]
-            new_token = store.acquire_lease(oid, "daemon-patrol", ttl_s=300)
+            res = store.takeover_lease(oid, "daemon-patrol", ttl_s=300)
+            if not res["taken"]:
+                # The sweep→takeover window lost the race: the worker's
+                # late heartbeat renewed the lease and the atomic BEGIN
+                # IMMEDIATE re-read saw it live. NOT a takeover —
+                # recording one would be a false incident (F-2); the
+                # lease is simply alive, nothing to do.
+                continue
+            new_token = res["token"]
             cp = store.load_checkpoint(oid)
             detail = (f"order {oid}: lease of {lease['worker_id']} "
                       f"(token {lease['fencing_token']}) expired; "
