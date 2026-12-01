@@ -37,6 +37,17 @@ What the daemon does (and refuses to do):
   restarts, degraded) is rewritten every tick; a stale heartbeat is
   how the board (and later the panel) shows "workshop down".
 
+* **LEASE PATROL** (v0.3.0 Phase 1, opt-in) — when the config carries a
+  ``lease_store`` path, every tick the daemon sweeps ``worker_leases``
+  for expired leases (heartbeat_at AND expires_at both past) and takes
+  each one over in a single ``BEGIN IMMEDIATE`` transaction: the
+  fencing token increments monotonically (+1), a takeover incident is
+  recorded, and the resumed worker id notes the latest checkpoint seq.
+  The OLD worker's token no longer matches the store, so its next
+  heartbeat/write is hard-rejected (LeaseLostError) — it kills itself.
+  Without a ``lease_store`` in the config the patrol does not exist;
+  the legacy daemon behavior is bit-identical.
+
 不拍板零执行 unchanged: the daemon supervises processes; it never
 admits an order, never settles, never touches a fork decision.
 
@@ -85,7 +96,8 @@ def _is_our_child(pid: int) -> bool:
 class Daemon:
     """The supervisor. One instance, one root, one config."""
 
-    def __init__(self, root: Path, config: dict, tick_s: float = 1.0):
+    def __init__(self, root: Path, config: dict, tick_s: float = 1.0,
+                 clock=None):
         self.root = Path(root)
         self.dir = self.root / "daemon"
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -93,6 +105,9 @@ class Daemon:
         self.services: dict[str, dict] = {
             s["name"]: s for s in config.get("services", [])}
         self.tick_s = tick_s
+        self.clock = clock                      # None = wall clock
+        self.lease_store_path = config.get("lease_store")   # opt-in patrol
+        self._lease_store = None
         self.procs: dict[str, subprocess.Popen] = {}
         self.restarts: dict[str, list[float]] = {n: [] for n in self.services}
         self.degraded: set[str] = set()
@@ -225,6 +240,45 @@ class Daemon:
                            f"(max {max_r}); no more restarts")
         return name in self.degraded
 
+    # ------------------------------------------------------- lease patrol
+    def _lease_patrol_tick(self) -> list[dict]:
+        """v0.3.0 Phase 1 (opt-in via config ``lease_store``): sweep
+        expired worker leases and take each over — fencing token +1,
+        takeover recorded as an incident with the latest checkpoint seq.
+        No ``lease_store`` in the config: a no-op (legacy behavior
+        bit-identical)."""
+        if not self.lease_store_path:
+            return []
+        if self._lease_store is None:
+            from .store import Store            # local: the optional plane
+            # the patrol shares the daemon's clock domain so expiry is
+            # judged on the SAME time source that wrote the leases.
+            self._lease_store = (Store(self.lease_store_path, clock=self.clock)
+                                 if self.clock else
+                                 Store(self.lease_store_path))
+        store = self._lease_store
+        taken = []
+        for lease in store.expired_leases():
+            oid = lease["order_id"]
+            new_token = store.acquire_lease(oid, "daemon-patrol", ttl_s=300)
+            cp = store.load_checkpoint(oid)
+            detail = (f"order {oid}: lease of {lease['worker_id']} "
+                      f"(token {lease['fencing_token']}) expired; "
+                      f"taken over with token {new_token}"
+                      + (f"; resume from checkpoint seq={cp['seq']} "
+                         f"stage={cp['stage']}" if cp else
+                         "; no checkpoint"))
+            self._incident("lease-takeover", "lease-patrol", detail)
+            taken.append({"order_id": oid, "token": new_token,
+                          "from_worker": lease["worker_id"],
+                          "from_token": lease["fencing_token"]})
+        return taken
+
+    def close_lease_store(self) -> None:
+        if self._lease_store is not None:
+            self._lease_store.close()
+            self._lease_store = None
+
     def run(self, max_ticks: int | None = None) -> dict:
         self._reap_stale()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -249,11 +303,13 @@ class Daemon:
                     if now >= due:
                         if not self._degrade_if_flapping(name, now):
                             self._spawn(name)
+            self._lease_patrol_tick()
             self._write_state()
             ticks += 1
             if self._stop or (max_ticks is not None and ticks >= max_ticks):
                 break
             time.sleep(self.tick_s)
+        self.close_lease_store()
         self.shutdown()
         return {n: {"spawns": self.spawns[n],
                     "exits": len(self.restarts[n]),
@@ -274,6 +330,7 @@ class Daemon:
         for name, proc in list(self.procs.items()):
             self._stop_child(name, proc)
             del self.procs[name]
+        self.close_lease_store()
         self._write_atomic(self.dir / "state.json", {"pids": {}})
         self._incident("shutdown", "-", "daemon stopped; no children left")
 
