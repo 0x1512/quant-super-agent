@@ -584,6 +584,31 @@ class Store:
              self.clock()))
         self._conn.commit()
 
+    def save_checkpoint_fenced(self, order_id: str, seq: int, stage: str,
+                               snapshot: Any, *, worker_id: str,
+                               fencing_token: int) -> None:
+        """The FENCED checkpoint variant (v0.3.0 Phase 2, dim 6).
+
+        Semantics identical to :meth:`save_checkpoint` (same table, same
+        INSERT OR REPLACE), but the write walks ``_fenced_write`` — one
+        BEGIN IMMEDIATE transaction that re-checks the lease before the
+        INSERT (the C-1 write path). The evolution loop's per-round
+        checkpoint is its first production caller: a worker that lost
+        its lease cannot leave a checkpoint behind, so a resuming worker
+        never resumes from a zombie's state. The unfenced original is
+        kept verbatim for every existing caller (red line 2).
+        """
+        self._fenced_write(
+            order_id,
+            lambda cur, tok: cur.execute(
+                "INSERT OR REPLACE INTO checkpoints "
+                "(order_id, seq, stage, snapshot_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (order_id, seq, stage,
+                 json.dumps(snapshot, sort_keys=True, ensure_ascii=False),
+                 self.clock())),
+            fencing_token=fencing_token, worker_id=worker_id)
+
     def load_checkpoint(self, order_id: str,
                         seq: int | None = None) -> dict | None:
         """The latest checkpoint (seq=None = max seq) for the order."""
