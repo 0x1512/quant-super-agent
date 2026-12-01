@@ -41,7 +41,10 @@ def ingest_csv(csv_path: Path, out_dir: Path, *, snapshot_id: str | None = None,
                open_col: str | None = None,
                high_col: str | None = None, low_col: str | None = None,
                amount_col: str | None = None, vwap_col: str | None = None,
+               funding_rate_col: str | None = None,
                per_side_bps: float | None = None,
+               fee_per_side_bps: float | None = None,
+               slippage_per_side_bps: float | None = None,
                meta_dir: Path | None = None
                ) -> SnapshotInfo:
     """Validate a user price CSV and materialize a snapshot directory.
@@ -56,12 +59,26 @@ def ingest_csv(csv_path: Path, out_dir: Path, *, snapshot_id: str | None = None,
     panel columns, same semantics as open — present on every row or not
     requested at all. They unlock the range/liquidity factor families
     (qsa/factorlib.py) on snapshots that carry them; older snapshots
-    load unchanged and those families simply don't build."""
+    load unchanged and those families simply don't build.
+
+    v0.3.0 Phase 2 (dim 8), purely additive (red line 2):
+
+    * ``funding_rate`` joins the all-or-nothing panel mechanism (perpetual
+      funding, aggregated per day by the producer). It rides the manifest's
+      ``files`` hash like every other column, so the SHA-256 PIT
+      fingerprint covers it for free. Phase 2 pins the COLUMN ONLY — no
+      funding-aware backtest consumes it yet (design OQ-6 default).
+    * costs v2: ``fee_per_side_bps`` + ``slippage_per_side_bps`` land as
+      SEPARATE manifest keys. The legacy single ``per_side_bps`` stays
+      readable forever (see :func:`effective_per_side_bps`); giving the
+      legacy key AND either v2 key is an ambiguity error, not a merge."""
     csv_path, out_dir = Path(csv_path), Path(out_dir)
     panels: list[tuple[str, str | None]] = [("high", high_col),
                                             ("low", low_col),
                                             ("amount", amount_col),
-                                            ("vwap", vwap_col)]
+                                            ("vwap", vwap_col),
+                                            ("funding_rate",
+                                             funding_rate_col)]
     with csv_path.open(encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
         cols = reader.fieldnames or []
@@ -165,13 +182,51 @@ def ingest_csv(csv_path: Path, out_dir: Path, *, snapshot_id: str | None = None,
             dst.write_bytes(src.read_bytes())
             manifest["files"][f"meta/{src.name}"] = sha256_file(dst)
         manifest["meta"] = [m.name for m in metas]
+    if per_side_bps is not None and (fee_per_side_bps is not None
+                                     or slippage_per_side_bps is not None):
+        # costs v1 and v2 together = two different answers to one
+        # question. Refuse the ambiguity instead of merging silently.
+        raise ValueError("pass EITHER legacy per_side_bps OR the v2 pair "
+                         "(fee_per_side_bps + slippage_per_side_bps), "
+                         "never both")
+    if (fee_per_side_bps is not None) != (slippage_per_side_bps is not None):
+        raise ValueError("costs v2 needs BOTH fee_per_side_bps AND "
+                         "slippage_per_side_bps (a fee without its "
+                         "slippage is a half answer)")
     if per_side_bps is not None:
         if isinstance(per_side_bps, bool) or not isinstance(per_side_bps, (int, float)) \
                 or per_side_bps < 0:
             raise ValueError("per_side_bps must be a non-negative number")
         manifest["costs"] = {"per_side_bps": float(per_side_bps)}
+    elif fee_per_side_bps is not None:
+        for name, v in (("fee_per_side_bps", fee_per_side_bps),
+                        ("slippage_per_side_bps", slippage_per_side_bps)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                raise ValueError(f"{name} must be a non-negative number")
+        manifest["costs"] = {"fee_per_side_bps": float(fee_per_side_bps),
+                             "slippage_per_side_bps":
+                                 float(slippage_per_side_bps)}
     (out_dir / "MANIFEST.json").write_bytes(canonical_json(manifest) + b"\n")
     return fingerprint(out_dir)
+
+
+def effective_per_side_bps(manifest: dict[str, Any]) -> float | None:
+    """The one read-side entry point for a manifest's per-side cost.
+
+    v2 manifests (``fee_per_side_bps`` + ``slippage_per_side_bps``)
+    answer with the SUM — the tradeable-metrics layer consumes one
+    number; the split stays in the manifest for audits. Legacy
+    manifests (single ``per_side_bps``) answer unchanged. No costs key
+    at all → None (the caller falls back to its own explicit default,
+    e.g. backtest.DEFAULT_FEE_ONE_SIDE — never a silent convention)."""
+    costs = manifest.get("costs") or {}
+    if "fee_per_side_bps" in costs or "slippage_per_side_bps" in costs:
+        fee = costs.get("fee_per_side_bps", 0.0)
+        slip = costs.get("slippage_per_side_bps", 0.0)
+        return float(fee) + float(slip)
+    if "per_side_bps" in costs:
+        return float(costs["per_side_bps"])
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
