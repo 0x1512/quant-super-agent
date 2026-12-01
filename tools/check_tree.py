@@ -48,6 +48,12 @@ ROOT_WHITELIST = {
     # code / config
     "qsa/", "examples/", "tests/", "tools/", "docs/", "scripts/",
     ".github/", ".githooks/",
+    # agent-host skill face (Phase 4 dim 10; card 2026N0006 OQ-1)
+    ".claude/",
+    # the R&D directive landed by 130d13d (chore(plans)) — pre-existing
+    # tracked dir that pre-dates Phase 4; whitelisted to restore the
+    # gate this file enforces
+    "plans/",
     # root docs (stable storefront + governance)
     "README.md", "README.zh-CN.md",
     "CONTRIBUTING.md", "LICENSE", "SECURITY.md",
