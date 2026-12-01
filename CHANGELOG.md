@@ -4,7 +4,7 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versions are SemVer.
 The per-round research log lives in [docs/NEWS.md](docs/NEWS.md).
 
-## [Unreleased] — v0.3.0 line (in progress on main)
+## [0.3.0] — 2026-12-01
 
 ### Added
 - Unified console (`qsa.cli ask`): one entry point for ask / board /
@@ -62,5 +62,6 @@ The per-round research log lives in [docs/NEWS.md](docs/NEWS.md).
 - Fully offline deterministic test suite; CI matrix across Python 3.10–3.13
 - Report replication scenario (byte-identical double run)
 
+[0.3.0]: https://github.com/0x1512/quant-super-agent/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/0x1512/quant-super-agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/0x1512/quant-super-agent/releases/tag/v0.1.0

@@ -265,13 +265,13 @@ decoupled by design — see the v0.3.0 section below.
 - **v1.3.2 (planned)** — catalog growth as panel columns allow: GTJA191
   subset, larger WQ101 subset; each entry must carry a checkable source
 
-## v0.3.0 — the 0.x public release (in progress on main; release notes land on the release-prep branch)
+## v0.3.0 — the 0.x public release (shipped 2026-12-01)
 
 The 0.x public line and the v1.x research line are decoupled. v0.3.0 is
 the first public release that ships the v1.4 conversation plane and the
 dsh-superagent capability planes as **public** features. Contents (all
 committed on main; the frozen README snapshot + CHANGELOG 0.3.0 section +
-version bump land on `work/release-0.3.0-prep`):
+version bump landed via `work/release-0.3.0-prep`):
 
 - **Unified console** (`qsa/cli.py`) — one entry point for ask / board /
   follow-up; the console stays byte-identical to the pre-0.3 scripts

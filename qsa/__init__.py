@@ -17,7 +17,7 @@ Zero third-party dependencies: Python >= 3.10 standard library only.
 # older docs/docstrings are R&D narrative, NOT release versions; they get
 # cleaned up in the v0.3.0 docs pass. Canonical release version lives in
 # pyproject.toml and must match __version__.
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .admission import evaluate  # noqa: F401  (re-exported for convenience)
 from . import checkpoint  # noqa: F401  (SUPERAGENT_PLAN #2: --resume)

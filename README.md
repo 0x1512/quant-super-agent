@@ -2,7 +2,7 @@
 
 **[English](README.md) · [简体中文](README.zh-CN.md)**
 
-**The quant version of DeepSeek Super Agent (dsh-superagent)** — one orchestrator plus a crew of workers takes a research order in and produces a research report out, at minute-level throughput. Every number is machine-settled, every gate machine-recomputed.
+**The quant version of DeepSeek Super Agent (dsh-superagent)** — a 7×24 quant research team you can hand a sentence to. It decomposes the intent, attacks it with a parallel crew, repairs its own errors overnight, and ships an evidence-backed report — at minute-level throughput. Every number is machine-settled, every gate machine-recomputed.
 
 **Clone it and watch the guardrail block a fabrication in 30 seconds →** [jump to the demo](#see-it-guard-itself-30-seconds)
 
@@ -11,17 +11,48 @@
 ![hero — research orders in, verified reports out](docs/assets/hero.png)
 
 <!-- BEGIN STATUS CARD — rendered from docs/STATUS.json by `make readme-render`; hand edits are overwritten at release -->
-**Release status card — v0.2.0 (2026-11-27)** · machine-generated, frozen until the next release.
+**Release status card — v0.3.0 (2026-12-01)** · machine-generated, frozen until the next release.
 
-| as of v0.2.0 | |
+| as of v0.3.0 | |
 |---|---|
-| test suite | 576 tests, offline & deterministic — `make verify` (live count: the badge above) |
+| test suite | 862 tests, offline & deterministic — `make verify` (live count: the badge above) |
 | reference full run | 78 candidates → 14 settled orders, minute-level, auto-sized worker crew, on the 300-ticker × 1210-day pinned panel |
 | parallelism | 4.0x parallel vs sequential, byte-identical for any N |
 | conversation | bar-only follow-ups rescore zero rows; universe recomputes finish in tens of seconds |
 
 Numbers live in [EVIDENCE](docs/EVIDENCE.md) · [NEWS](docs/NEWS.md) · [CASES](docs/CASES.md) · [TOUR_NUMBERS.json](docs/TOUR_NUMBERS.json) (regenerate & drift-check: `make tour`). This card is the README's only numeric content and changes only via `make release-readme`.
 <!-- END STATUS CARD -->
+
+## Hand it a sentence, go to sleep
+
+Install once (`pip install -e .` — zero third-party runtime deps, zero API keys), then four commands carry the whole loop:
+
+```bash
+qsa ask "overnight reversal on smallcaps, forge the missing factor"   # hand over an order
+qsa watch                 # live board: named roles working, round by round
+qsa board --port 8787     # or the SSE web board, on a second screen
+qsa open <order_id>       # open the shipped HTML brief
+```
+
+One sentence compiles to a fingerprinted plan tree. A named crew attacks it in isolated worktrees. A watchdog babysits the loop — stalls get forked or killed, errors get bounded self-repair, budgets are hard walls. The result lands as a self-contained HTML brief: verified numbers or an honest negative, never a fabricated card. When work finishes (or a fork needs your call), a webhook finds you — feishu / dingtalk / telegram / discord / slack, three moments only, never spam.
+
+**The 15-second boss-view demo** (zero key, fully offline — asciinema-friendly):
+
+```bash
+python examples/run_overnight_team.py
+# 3 concurrent orders → parallel crew → mid-run self-repair → honest verdicts → briefs on disk
+```
+
+## New in v0.3.0 — the overnight crew
+
+| Plane | What it means | Verify |
+|---|---|---|
+| **Crash-safe order book** | SQLite (WAL) persistence with worker leases and fencing tokens; a crashed worker's order is taken over and resumed from its checkpoint — late writes from the dead token are hard-rejected | `python -m unittest tests.test_fencing_toctou -v` |
+| **Bounded overnight evolution** | each order iterates in a 3-slot loop: stagnation forks or kills, repair is bounded per lineage, budget walls force settlement — nothing runs unbounded | `python examples/run_overnight_team.py` |
+| **Live ops board** | ANSI terminal board plus a localhost SSE web board, zero JS, zero external references | `qsa watch` · `qsa board --port 8787` |
+| **Quiet-channel delivery** | outbound webhooks through an idempotent outbox (backoff, poison-marking), fired only on the three moments that need a human | `python -m unittest tests.test_channels_outbound -v` |
+| **Real market data, one minute** | a stdlib Binance-perpetual fetcher (klines + funding rate) and a costs model (fees + slippage) on top of your own CSV | `python scripts/fetch_binance_perp.py --symbol BTCUSDT --start YYYYMMDD --end YYYYMMDD --snapshot-dir mydata/` |
+| **Parasitic ecosystem face** | six research-only tools over stdio MCP (pure stdlib JSON-RPC) plus a generated SKILL.md — Claude Code / Cursor can outsource overnight research in one line | `python -m qsa.mcp_bridge` (then send `tools/list`) |
 
 ## How a research order becomes a report
 
@@ -70,13 +101,13 @@ Five stages, each with a concrete input → output:
 
 | Stage | Input | Output | Command |
 |---|---|---|---|
-| **1. Data in** | your CSV (date, ticker, close) | a fingerprinted, legal snapshot | `python -m qsa.ingest myprices.csv mydata/` |
+| **1. Data in** | your CSV (date, ticker, close) — or Binance perpetual klines + funding | a fingerprinted, legal snapshot | `python -m qsa.ingest myprices.csv mydata/` |
 | **2. Hypothesis production** | the 30-factor cited library + pairwise interactions + mutation search | a scored candidate pool against a residual objective | `make offense-full` |
 | **3. Verification** | each candidate's factor code | a sandbox re-execution with metrics required to match; clones of existing alpha score zero | `make offense-full` (the verify gate runs inline) |
 | **4. Portfolio-level evaluation** | the admitted factors | a PnL card: annualized return, max drawdown, turnover, capacity | `make offense-full` (the report.md at the end) |
-| **5. Delivery** | the settled orders | an evidence pack: reproduce commands, fingerprints, hash-chained ledger, calibration curve | `make tour` + `docs/EVIDENCE.md` |
+| **5. Delivery** | the settled orders | an evidence pack: reproduce commands, fingerprints, hash-chained ledger, calibration curve — plus a self-contained HTML brief | `make tour` + `qsa open <order_id>` |
 
-The pinned 300-ticker × 1210-day panel is a stand-in for your own data. Bring your own CSV with `python -m qsa.ingest` and the same pipeline runs on it.
+The pinned 300-ticker × 1210-day panel is a stand-in for your own data. Bring your own CSV with `python -m qsa.ingest` (or fetch real perpetual data with `scripts/fetch_binance_perp.py`) and the same pipeline runs on it.
 
 ## What it does for you
 
@@ -137,7 +168,16 @@ Archive with dates, fingerprints, and reproduce commands: [docs/CASES.md](docs/C
 
 Python ≥ 3.10, no third-party runtime deps, no keys, no network. Three steps, each with its expected output:
 
-**Step 1 — see the guardrail** (seconds):
+**Step 1 — meet the team** (30 seconds, zero key):
+
+```bash
+pip install -e .            # or just use `python -m qsa.cli` without installing
+qsa team demo               # 3 concurrent orders → parallel crew → self-repair → HTML briefs
+```
+
+You will see a boss-view narration ending in `DoD: OK` and three brief paths — open one with `qsa open <order_id>`.
+
+**Step 2 — see the guardrail** (seconds):
 
 ```bash
 python examples/run_lifecycle.py            # honest: verdict=fail, merge MERGED
@@ -151,25 +191,19 @@ You will see:
 [fib 7]  verdict=fail  merge=BLOCKED     ← the gate caught the fabrication
 ```
 
-**Step 2 — run the full campaign** (minutes, one command):
+**Step 3 — run a real campaign** (minutes, one command):
 
 ```bash
-make offense-full
+make offense-full             # plan tree → crew → scored factors → settled orders → report
+make tour                     # regenerate every demo-quoted number from artifacts; drift alarms
 ```
 
-You will see a plan tree, a named crew, scored factors, and a `report.md` with reproduce commands. Or an honest zero — that is a valid result too.
+**Step 4 — bring your own data** (CSV or real perpetuals):
 
 ```bash
-make tour   # regenerate every demo-quoted number from artifacts; drift alarms
+python -m qsa.ingest myprices.csv mydata/                      # your OHLCV CSV → fingerprinted snapshot
+python scripts/fetch_binance_perp.py --symbol BTCUSDT --start YYYYMMDD --end YYYYMMDD --snapshot-dir mydata/   # real klines + funding rate
 ```
-
-**Step 3 — bring your own data**:
-
-```bash
-python -m qsa.ingest myprices.csv mydata/
-```
-
-You will see a fingerprinted snapshot under `mydata/` ready for the pipeline.
 
 <details>
 <summary><b>More demos</b> — every script is a deterministic regression contract, run by the CI matrix on Python 3.10–3.13</summary>
@@ -188,6 +222,17 @@ python -m unittest discover -s tests -v                                         
 ```
 </details>
 
+<details>
+<summary><b>Plug it into Claude Code / Cursor</b> — the machine face (MCP over stdio, six research-only tools)</summary>
+
+```bash
+python -m qsa.mcp_bridge          # stdio JSON-RPC 2.0: initialize / tools/list / tools/call
+```
+
+Six tools: `qsa_submit_order`, `qsa_order_status`, `qsa_watch_snapshot`, `qsa_recall_memory`, `qsa_verify_candidate`, `qsa_watchdog_explain` — all research-only by construction (the tool descriptions are asserted to carry the research-only prefix). The generated skill file lives at [.claude/skills/qsa/SKILL.md](.claude/skills/qsa/SKILL.md); regenerate it with `python tools/make_skill_md.py` (hand edits are overwritten, `--check` detects drift).
+
+</details>
+
 ## How it works
 
 ![the research loop: pre-committed bars, sandboxed code, mechanical verdicts, gated merges](docs/assets/loop.png)
@@ -198,7 +243,7 @@ Three planes carry the loop: the **evidence plane** (H/E cards + the verify gate
 
 Numbers live outside the README, machine-regenerated per round: [EVIDENCE.md](docs/EVIDENCE.md) (acceptance tables, verdicts, reproduce commands) · [NEWS.md](docs/NEWS.md) (per-round log) · [CASES.md](docs/CASES.md) · [STATUS.md](docs/STATUS.md) · [TOUR_NUMBERS.json](docs/TOUR_NUMBERS.json).
 
-- [Architecture](docs/ARCHITECTURE.md) — components, order lifecycle, gate internals, autonomy supervisor
+- [Architecture](docs/ARCHITECTURE.md) — components, order lifecycle, gate internals, autonomy supervisor, v0.3 modules (store / evoloop / liveboard / machine face)
 - [Thesis](docs/THESIS.md) — the transfer theory: budget equation, propositions, estimator protocol
 - [Factor library](docs/FACTOR_LIBRARY.md) — cited factors, residual objective, honest-zero policy
 - [Roadmap](docs/ROADMAP.md) — shipped / next / later
@@ -207,7 +252,7 @@ Everything claimed is reproducible from this repo: a fully offline, deterministi
 
 ## Roadmap
 
-- **Shipped** — nine capability planes: evidence gate · research loop · roles + debate · settlement + calibration · FIB harness · budget estimators · order book · offense layer · conversation plane
+- **Shipped** — fifteen capability planes: evidence gate · research loop · roles + debate · settlement + calibration · FIB harness · budget estimators · order book · offense layer · conversation plane · crash-safe async substrate · bounded evolution loop · live ops board · quiet-channel delivery · real-market ingest · machine face (MCP + SKILL.md)
 - **Next** — run the published FIB scenarios against third-party agent frameworks; portfolio claims (P cards, walk-forward folds, real-data settlement)
 - **Later** — the three classic scenarios end to end (report replication · view verification · regime summarization); scenario A already ships as `python examples/run_replication.py`
 
@@ -217,11 +262,13 @@ Full version history: [docs/ROADMAP.md](docs/ROADMAP.md); per-round log: [docs/N
 
 ```bash
 git clone https://github.com/0x1512/quant-super-agent && cd quant-super-agent
-python examples/run_lifecycle.py --fib 7     # watch the gate block a fabrication
-make offense-full                            # then run your first campaign
+pip install -e .
+qsa team demo                                 # meet the team, 30 seconds, zero key
+python examples/run_lifecycle.py --fib 7      # watch the gate block a fabrication
+make offense-full                             # then run your first campaign
 ```
 
-Bring your own data with `python -m qsa.ingest`, or read the [architecture](docs/ARCHITECTURE.md) first. Stars, issues, and PRs are welcome — the guardrail reviews everything, including contributions.
+Bring your own data with `python -m qsa.ingest` (or `scripts/fetch_binance_perp.py`), or read the [architecture](docs/ARCHITECTURE.md) first. Stars, issues, and PRs are welcome — the guardrail reviews everything, including contributions.
 
 ## Acknowledgments
 
@@ -234,7 +281,7 @@ The order-lifecycle harness patterns (orchestrator/worker, worktree isolation, p
   title  = {Quant Super Agent: A Verifiable Agentic Quant Research Factory},
   author = {Quant Super Agent Contributors},
   year   = {2026},
-  note   = {Evidence plane, gated research loop, roles, debate, settlement, calibration, FIB harness, budget estimators, order book, offense layer, conversation plane},
+  note   = {Evidence plane, gated research loop, roles, debate, settlement, calibration, FIB harness, budget estimators, order book, offense layer, conversation plane, async substrate, evolution loop, machine face},
   url    = {https://github.com/0x1512/quant-super-agent}
 }
 ```
