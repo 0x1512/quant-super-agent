@@ -305,10 +305,20 @@ class Store:
 
     def _fenced_write(self, order_id: str, fn, *, fencing_token: int,
                       worker_id: str) -> None:
-        """One transaction: re-read the lease, verify the token, then run
+        """One BEGIN IMMEDIATE transaction: take the write lock FIRST,
+        then re-read the lease, verify the token, and only then run
         fn(cur, token). Raises LeaseLostError (hard reject) on mismatch.
+
+        The lock must be held from the very first statement (audit C-1):
+        with a DEFERRED-style validate-then-write, the re-check SELECT
+        ran in autocommit and a takeover could commit between validation
+        and UPDATE — a stale-token write landing after its own lease was
+        taken over. Under BEGIN IMMEDIATE the takeover (also BEGIN
+        IMMEDIATE) cannot interleave: it blocks until this write commits,
+        then re-reads and sees the (still live) lease.
         """
         def work(cur):
+            cur.execute("BEGIN IMMEDIATE")
             row = cur.execute(
                 "SELECT worker_id, fencing_token, heartbeat_at, expires_at "
                 "FROM worker_leases WHERE order_id=?",
@@ -328,7 +338,7 @@ class Store:
                     f"write rejected: lease for {order_id!r} expired at "
                     f"{exp} (now {now})")
             fn(cur, tok)
-        self._tx(work)
+        self._tx_immediate(work)
 
     # ------------------------------------------------------------ leases
     def _expire(self, cur, order_id: str, now: float) -> None:
