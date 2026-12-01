@@ -59,3 +59,20 @@ If a leak lands in history, the fix is a coordinated rewrite
 (backup bundle first, then `git filter-branch` with env/msg
 filters, then force-push) — see the 2026-11-18 hygiene commit for
 the worked example. Prefer the pre-push gate over rewrites.
+
+## 6. Release discipline (two faces, one core)
+
+- **main keeps the storefront frozen.** The README + `docs/STATUS.md`
+  stay the v0.2.0 snapshot on main; numbers and the version bump
+  (pyproject, `qsa/__init__.py`) land only on a `work/release-x.y.z-prep`
+  branch and merge at release time. `make check-readme` enforces the
+  freeze on main.
+- **The tool surface has one source of truth.** `qsa/cli_json.TOOLS`
+  drives both the stdio MCP bridge (`tools/list`) and the generated
+  skill file (`.claude/skills/qsa/SKILL.md` via
+  `tools/make_skill_md.py`). Never edit SKILL.md by hand — regenerate,
+  then run `tools/make_skill_md.py --check`.
+- **Changelog sections are split by line.** Public 0.x entries in
+  `CHANGELOG.md`; per-round research numbers stay in `docs/NEWS.md`.
+  An `Unreleased` section on main is allowed and expected between
+  releases.

@@ -4,6 +4,38 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/); versions are SemVer.
 The per-round research log lives in [docs/NEWS.md](docs/NEWS.md).
 
+## [Unreleased] — v0.3.0 line (in progress on main)
+
+### Added
+- Unified console (`qsa.cli ask`): one entry point for ask / board /
+  follow-up; console output byte-identical to the pre-0.3 scripts
+  (pinned by golden diffs)
+- Machine face: six research-only tools in `qsa/cli_json.py` — the
+  single `run_tool` dispatcher is the one source of truth for the tool
+  surface (order submit/status, watch snapshot, memory recall,
+  candidate verification, watchdog explanation)
+- Stdio MCP bridge (`qsa.mcp_bridge`): pure-stdlib JSON-RPC 2.0
+  (initialize / tools/list / tools/call), protocol-only stdout, zero
+  third-party imports (asserted by a sys.modules scan)
+- Skill face: `.claude/skills/qsa/SKILL.md` generated from the TOOLS
+  table by `tools/make_skill_md.py` (`--check` mode for drift detection;
+  no hand edits, no version strings)
+- Overnight team demo (`examples/run_overnight_team.py`): boss-view
+  narration over the zero-key team run with mechanical DoD asserts
+  (2 VERIFIED + 1 HONEST NEGATIVE, repair event, briefs on disk, zero
+  external links; byte-identical double run)
+- Self-contained single-page HTML brief for settled orders (dim 7)
+- Realtime observation layer: ANSI TUI + localhost SSE board, plus
+  outbound channel adapters for the three notification moments
+  (dims 4/7/9)
+
+### Changed
+- Storefront discipline hardened: two faces (human console / machine
+  JSON), one core; tool catalogue is the SSOT for both the MCP bridge
+  and the skill file
+- CONTRIBUTING.md: release discipline section (frozen main, release-prep
+  branch, changelog line split)
+
 ## [0.2.0] — 2026-11-19
 
 ### Added

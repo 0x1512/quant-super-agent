@@ -91,6 +91,20 @@ python examples/build_demo_video.py --work work/orders \
 终态不可重启（refused 是终态）、组织拍板留痕（fork 卡）是**状态机
 和账本**给的，单会话 agent 天生没有。
 
+## Stage 6 — v0.3.0 夜间团队演示（~15 秒，零网络、零 API key）
+
+```bash
+python examples/run_overnight_team.py --root work/overnight
+```
+
+老板视角的逐幕旁白（第一幕–第四幕），中途插一帧实时看板
+（`liveboard.render_ansi` 的纯文本帧）。机械 DoD 在退出时自证：
+2 张 VERIFIED + 1 张 HONEST NEGATIVE 回执、≥1 次 repair 事件、3 份
+非空 brief.html 落盘、brief 零外链（`tests/test_run_overnight_team.py`
+双跑字节一致，固定注入时钟）。同一工具面还有机器入口：
+`python -m qsa.mcp_bridge --root work`（stdio JSON-RPC，六工具，
+纯 stdlib）与 `python -m qsa.cli_json list|call <tool> '<json>'`。
+
 ---
 
 ## 常见提问与答法
