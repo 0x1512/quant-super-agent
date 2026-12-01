@@ -16,6 +16,9 @@ keywords = ["quantitative-finance", "llm-agents", "agent-safety", "evidence", "r
 Homepage = "https://github.com/0x1512/quant-super-agent"
 Documentation = "https://github.com/0x1512/quant-super-agent/tree/main/docs"
 
+[project.scripts]
+qsa = "qsa.cli:main"
+
 [tool.setuptools]
 packages = ["qsa"]
 

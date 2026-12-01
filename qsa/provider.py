@@ -59,6 +59,32 @@ class RuleLLM(llm.BaseLLM):
                 f"policy=offline-deterministic")
 
 
+def decision_llm(run_log: "Path | None" = None,
+                 layer: str = "fast") -> llm.BaseLLM:
+    """The ONE escalation-aware construction point (Phase 3 §1.2).
+
+    * offline (default): the plain :class:`RuleLLM` — byte-identical to
+      the pre-Phase-3 face (no wrapper, no escalation, no behavior
+      change; every CI test runs through this path).
+    * gateway: :class:`llm.EscalatingLLM(fast, strong)` — the FAST tier's
+      JSON face with the §2.4 rule (two consecutive FAST format failures
+      escalate to STRONG exactly once, ``escalated`` recorded per call).
+
+    Consumers (provider.judge, the worker/router JSON decision planes)
+      all take their engine from HERE — the escalation policy exists at
+      exactly one construction site, never re-implemented per caller.
+    ``run_log`` rides on the WRAPPER (one audit row per answered call,
+    the §2.3 ledger contract); the tier engines stay log-less so a
+    retried FAST attempt never double-logs.
+    """
+    mode = os.environ.get("QSA_PROVIDER", "offline").strip().lower()
+    if mode == "gateway":
+        return llm.EscalatingLLM(fast=get_llm(run_log=None, layer="fast"),
+                                 strong=get_llm(run_log=None, layer="strong"),
+                                 run_log=run_log)
+    return get_llm(run_log=run_log, layer=layer)
+
+
 def judge(question: str, context: str = "",
           run_log: "Path | None" = None) -> dict:
     """A yes/no judgement with an auditable trail — the wiring point
@@ -67,17 +93,18 @@ def judge(question: str, context: str = "",
     * offline (default): the RULE VERDICT STANDS — ``answer=yes`` with
       ``by=rule-offline``. No network, no key, byte-identical to the
       pre-provider behavior; every CI test runs through this path.
-    * gateway: asks the configured OpenAI-compatible endpoint (the
-      USER-SUPPLIED one — any vLLM/Ollama/DeepSeek-style server behind
-      ``QSA_GATEWAY_URL``) and returns its answer + reason for the
-      caller to record next to its own rule verdict.
+    * gateway: asks the configured OpenAI-compatible endpoint through
+      :func:`decision_llm` (the Phase 3 escalation wiring: FAST twice,
+      then STRONG once, on a FORMAT failure — the offline answer and
+      the by=fallback chain are unchanged) and returns its answer +
+      reason for the caller to record next to its own rule verdict.
     * any gateway failure falls back to the rule verdict, tagged
       ``by=fallback`` — a dead endpoint can never silently change
       behavior, only fail to improve it.
 
     Returns ``{"answer": "yes"|"no", "by": str, "reason": str}``.
     """
-    engine = get_llm(run_log=run_log, layer="fast")
+    engine = decision_llm(run_log=run_log)
     if isinstance(engine, RuleLLM):
         return {"answer": "yes", "by": "rule-offline",
                 "reason": "offline default: the rule verdict stands"}

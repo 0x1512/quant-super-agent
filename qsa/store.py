@@ -470,6 +470,37 @@ class Store:
         return dict(zip(("worker_id", "worktree_path", "fencing_token",
                          "heartbeat_at", "expires_at"), row))
 
+    def release_lease(self, order_id: str, worker_id: str, *,
+                      fencing_token: int) -> bool:
+        """Fenced VOLUNTARY release (v0.3.0 Phase 3 worker runner): the
+        holder that finished its order gives the lease back instead of
+        leaving a row that only expires later. One BEGIN IMMEDIATE
+        transaction that re-checks (worker, token) before the DELETE —
+        a worker that lost its lease meanwhile gets LeaseLostError and
+        can never delete its successor's row. The token sequence is not
+        reset by a release (monotonic per order, takeover resumes at
+        prev+1 over the last RECORDED row; a released order's next
+        holder starts at 1 again, which is still ≥ every deleted
+        token's successor because the row is gone).
+        """
+        def work(cur):
+            cur.execute("BEGIN IMMEDIATE")
+            row = cur.execute(
+                "SELECT fencing_token FROM worker_leases "
+                "WHERE order_id=? AND worker_id=?",
+                (order_id, worker_id)).fetchone()
+            if row is None or row[0] != fencing_token:
+                raise LeaseLostError(
+                    f"release rejected: order {order_id!r} lease is not "
+                    f"held by {worker_id!r} token {fencing_token} "
+                    f"(store has {row})")
+            cur.execute(
+                "DELETE FROM worker_leases "
+                "WHERE order_id=? AND worker_id=? AND fencing_token=?",
+                (order_id, worker_id, fencing_token))
+            return True
+        return self._tx_immediate(work)
+
     def expired_leases(self) -> list[dict]:
         """All leases past the double-condition expiry (daemon sweep)."""
         now = self.clock()
