@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .snapshot import canonical_json, sha256_bytes
 
@@ -76,7 +77,9 @@ class OpenAICompatLLM(BaseLLM):
 
     def __init__(self, model: str | None = None, base_url: str | None = None,
                  api_key: str | None = None, temperature: float = 0.0,
-                 timeout: int = 120, run_log: Path | None = None) -> None:
+                 timeout: int = 120, run_log: Path | None = None,
+                 layer: str = "strong",
+                 clock: Callable[[], float] | None = None) -> None:
         super().__init__(run_log)
         self.model = model or os.environ.get("QSA_LLM_MODEL", "")
         self.base_url = (base_url or os.environ.get("QSA_LLM_BASE_URL", "")
@@ -84,7 +87,13 @@ class OpenAICompatLLM(BaseLLM):
         self.api_key = api_key or os.environ.get("QSA_LLM_API_KEY", "")
         self.temperature = temperature
         self.timeout = timeout
+        self.layer = layer
+        self.clock = clock or time.time
         self.name = f"openai-compat:{self.model or 'unset'}"
+        # per-call usage (§2.3): extracted from the response body's
+        # ``usage`` field — a field the endpoint does not send is
+        # recorded as None, NEVER invented. Consumed by UsageLedger.
+        self.last_usage: dict[str, Any] | None = None
         if not self.base_url:
             raise LLMError("set QSA_LLM_BASE_URL (or pass base_url) to use "
                            "OpenAICompatLLM")
@@ -100,18 +109,39 @@ class OpenAICompatLLM(BaseLLM):
                      "Authorization": f"Bearer {self.api_key}"})
         last_error = ""
         for attempt in range(2):
+            started = self.clock()
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     body = json.loads(resp.read())
                 content = body["choices"][0]["message"]["content"]
                 if not content:
                     raise LLMError("empty completion")
+                self.last_usage = _usage_from_body(
+                    body, model=self.model, layer=self.layer,
+                    latency_s=self.clock() - started)
                 return content
             except LLMError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 last_error = f"{type(exc).__name__}: {exc}"
+        self.last_usage = None
         raise LLMError(f"OpenAICompatLLM failed twice ({last_error})")
+
+
+def _usage_from_body(body: dict[str, Any], *, model: str, layer: str,
+                     latency_s: float) -> dict[str, Any]:
+    """Pull the usage block out of a chat-completion body. Anything the
+    endpoint didn't send stays None — tokens that were never reported
+    must not be estimated into existence."""
+    usage = body.get("usage") or {}
+    prompt = usage.get("prompt_tokens")
+    details = usage.get("prompt_tokens_details") or {}
+    return {"layer": layer, "model": model,
+            "prompt_tokens": prompt,
+            "completion_tokens": usage.get("completion_tokens"),
+            "total_tokens": usage.get("total_tokens"),
+            "cached_tokens": details.get("cached_tokens"),
+            "latency_s": latency_s}
 
 
 def extract_json(text: str) -> dict[str, Any]:

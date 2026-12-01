@@ -22,10 +22,12 @@ recorded, attributable model answer.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 from pathlib import Path
+from typing import Callable
 
 from . import llm
 
@@ -35,9 +37,23 @@ class RuleLLM(llm.BaseLLM):
 
     name = "rule-offline"
 
+    def __init__(self, run_log: "Path | None" = None, layer: str = "strong",
+                 clock: "Callable[[], float] | None" = None) -> None:
+        super().__init__(run_log)
+        self.layer = layer
+        self.model = "rule-offline"
+        # per-call usage (§2.3): the offline rule engine costs nothing, so
+        # the honest answer to "how many tokens?" is None — a field the
+        # engine doesn't produce is recorded as None, NEVER invented.
+        self.last_usage: dict | None = None
+
     def _complete(self, system: str, user: str) -> str:
         numbers = re.findall(r"-?\d+(?:\.\d+)?", user)
         digest = llm.sha256_bytes((system + "\n" + user).encode())[:16]
+        self.last_usage = {"layer": self.layer, "model": self.model,
+                           "prompt_tokens": None, "completion_tokens": None,
+                           "total_tokens": None, "cached_tokens": None,
+                           "latency_s": 0.0}
         return (f"[rule-engine digest={digest}] "
                 f"numbers={numbers or 'none'} "
                 f"policy=offline-deterministic")
@@ -61,7 +77,7 @@ def judge(question: str, context: str = "",
 
     Returns ``{"answer": "yes"|"no", "by": str, "reason": str}``.
     """
-    engine = get_llm(run_log=run_log)
+    engine = get_llm(run_log=run_log, layer="fast")
     if isinstance(engine, RuleLLM):
         return {"answer": "yes", "by": "rule-offline",
                 "reason": "offline default: the rule verdict stands"}
@@ -83,20 +99,40 @@ def judge(question: str, context: str = "",
                           f"{exc}); rule verdict stands"}
 
 
-def get_llm(run_log: Path | None = None) -> llm.BaseLLM:
-    """The one selection point. Offline unless explicitly opted in."""
+def get_llm(run_log: "Path | None" = None, layer: str = "strong") -> llm.BaseLLM:
+    """The one selection point. Offline unless explicitly opted in.
+
+    ``layer`` is the Phase 2 routing dimension: ``"fast"`` for the
+    high-frequency cheap tier (patrol/watchdog/judgement, most calls) or
+    ``"strong"`` for the rare deep-reasoning tier (judge/plan/final
+    review). Per OQ-3 the model comes from a two-variable fallback chain:
+    ``QSA_FAST_MODEL`` / ``QSA_STRONG_MODEL`` — a variable left unset
+    falls back to the generic ``QSA_GATEWAY_MODEL``, and with NOTHING set
+    the gateway tier is simply the same single model everywhere (one
+    model serving both layers = the Phase 1 behavior, byte-compatible).
+    """
     mode = os.environ.get("QSA_PROVIDER", "offline").strip().lower()
     if mode == "gateway":
-        return llm.OpenAICompatLLM(
-            base_url=os.environ.get("QSA_GATEWAY_URL",
-                                    "http://127.0.0.1:8787/v1"),
-            api_key=os.environ.get("QSA_GATEWAY_API_KEY", "local"),
-            model=os.environ.get("QSA_GATEWAY_MODEL", "default"),
-            run_log=run_log)
+        base_url = os.environ.get("QSA_GATEWAY_URL",
+                                  "http://127.0.0.1:8787/v1")
+        api_key = os.environ.get("QSA_GATEWAY_API_KEY", "local")
+        if layer == "fast":
+            model = os.environ.get("QSA_FAST_MODEL",
+                                   os.environ.get("QSA_GATEWAY_MODEL",
+                                                  "default"))
+            temperature = 0.0
+        else:
+            model = os.environ.get("QSA_STRONG_MODEL",
+                                   os.environ.get("QSA_GATEWAY_MODEL",
+                                                  "default"))
+            temperature = float(os.environ.get("QSA_STRONG_TEMPERATURE", "0.0"))
+        return llm.OpenAICompatLLM(base_url=base_url, api_key=api_key,
+                                   model=model, run_log=run_log,
+                                   layer=layer, temperature=temperature)
     if mode != "offline":
         raise llm.LLMError(f"unknown QSA_PROVIDER {mode!r} "
                            f"(use 'offline' or 'gateway')")
-    return RuleLLM(run_log=run_log)
+    return RuleLLM(run_log=run_log, layer=layer)
 
 
 def main(argv: list[str] | None = None) -> int:            # pragma: no cover
