@@ -78,9 +78,15 @@ class ScriptedLLM(BaseLLM):
 class OpenAICompatLLM(BaseLLM):
     """Minimal OpenAI-compatible chat client over the standard library."""
 
+    #: §2.3 tiered timeout defaults (seconds): FAST covers the measured
+    #: long tail (max 60.2s + margin), STRONG covers the deep
+    #: generation face. An explicit ``timeout`` argument overrides.
+    FAST_TIMEOUT_S = 90.0
+    STRONG_TIMEOUT_S = 300.0
+
     def __init__(self, model: str | None = None, base_url: str | None = None,
                  api_key: str | None = None, temperature: float = 0.0,
-                 timeout: int = 120, run_log: Path | None = None,
+                 timeout: float | None = None, run_log: Path | None = None,
                  layer: str = "strong",
                  clock: Callable[[], float] | None = None) -> None:
         super().__init__(run_log)
@@ -89,8 +95,15 @@ class OpenAICompatLLM(BaseLLM):
                          ).rstrip("/")
         self.api_key = api_key or os.environ.get("QSA_LLM_API_KEY", "")
         self.temperature = temperature
-        self.timeout = timeout
         self.layer = layer
+        # §2.3: the timeout default is TIERED (fast 90s / strong 300s);
+        # an explicit argument overrides the tier default.
+        if timeout is not None:
+            self.timeout = float(timeout)
+        elif self.layer == "fast":
+            self.timeout = self.FAST_TIMEOUT_S
+        else:
+            self.timeout = self.STRONG_TIMEOUT_S
         self.clock = clock or time.time
         self.name = f"openai-compat:{self.model or 'unset'}"
         # per-call usage (§2.3): extracted from the response body's

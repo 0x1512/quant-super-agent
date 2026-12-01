@@ -99,6 +99,33 @@ def judge(question: str, context: str = "",
                           f"{exc}); rule verdict stands"}
 
 
+def tier_base_url(layer: str) -> str:
+    """§2.3 layered endpoint: ``QSA_FAST_BASE_URL`` /
+    ``QSA_STRONG_BASE_URL`` (mixed deployments: fast = a local small
+    model, strong = remote) → the GLOBAL ``QSA_GATEWAY_URL`` → the
+    historic default. With the tier variable unset the global value is
+    used — exactly the pre-Phase-2 chain, byte-compatible."""
+    tier = os.environ.get(f"QSA_{layer.upper()}_BASE_URL")
+    if tier and tier.strip():
+        return tier.strip().rstrip("/")
+    return (os.environ.get("QSA_GATEWAY_URL", "http://127.0.0.1:8787/v1")
+            ).rstrip("/")
+
+
+def tier_timeout(layer: str) -> float:
+    """§2.3 layered timeout: ``QSA_FAST_TIMEOUT_S`` /
+    ``QSA_STRONG_TIMEOUT_S`` overrides; unset → the tier default
+    (fast 90s covers the measured 60.2s long tail + margin, strong
+    300s covers the deep-generation face). A malformed value raises —
+    a misconfigured timeout must not silently become 120s."""
+    raw = os.environ.get(f"QSA_{layer.upper()}_TIMEOUT_S")
+    if raw is None or not raw.strip():
+        if layer == "fast":
+            return float(llm.OpenAICompatLLM.FAST_TIMEOUT_S)
+        return float(llm.OpenAICompatLLM.STRONG_TIMEOUT_S)
+    return float(raw)          # ValueError (fail loud) if not a number
+
+
 def get_llm(run_log: "Path | None" = None, layer: str = "strong") -> llm.BaseLLM:
     """The one selection point. Offline unless explicitly opted in.
 
@@ -110,11 +137,13 @@ def get_llm(run_log: "Path | None" = None, layer: str = "strong") -> llm.BaseLLM
     falls back to the generic ``QSA_GATEWAY_MODEL``, and with NOTHING set
     the gateway tier is simply the same single model everywhere (one
     model serving both layers = the Phase 1 behavior, byte-compatible).
+    Endpoint and timeout follow §2.3's layered contract
+    (:func:`tier_base_url` / :func:`tier_timeout`) — tier env wins,
+    unset falls back to the global value with zero behavior change.
     """
     mode = os.environ.get("QSA_PROVIDER", "offline").strip().lower()
     if mode == "gateway":
-        base_url = os.environ.get("QSA_GATEWAY_URL",
-                                  "http://127.0.0.1:8787/v1")
+        base_url = tier_base_url(layer)
         api_key = os.environ.get("QSA_GATEWAY_API_KEY", "local")
         if layer == "fast":
             model = os.environ.get("QSA_FAST_MODEL",
@@ -128,7 +157,8 @@ def get_llm(run_log: "Path | None" = None, layer: str = "strong") -> llm.BaseLLM
             temperature = float(os.environ.get("QSA_STRONG_TEMPERATURE", "0.0"))
         return llm.OpenAICompatLLM(base_url=base_url, api_key=api_key,
                                    model=model, run_log=run_log,
-                                   layer=layer, temperature=temperature)
+                                   layer=layer, temperature=temperature,
+                                   timeout=tier_timeout(layer))
     if mode != "offline":
         raise llm.LLMError(f"unknown QSA_PROVIDER {mode!r} "
                            f"(use 'offline' or 'gateway')")
