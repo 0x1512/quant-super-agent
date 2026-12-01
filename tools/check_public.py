@@ -41,9 +41,21 @@ INTERNAL_TOOL_WORDS = [
     # internal ops stack, never public: notification bot, agent
     # workspaces, internal channel names. (dsh-superagent is the
     # public MIT upstream — attribution is a license duty, allowed.)
-    "feishu", "rind_bot", "rind-bot", "agents-management",
+    # "feishu" was refined to precise internal-identifier patterns
+    # (audit-signed 2026-12-01, qsa-v030-phase4-gate-20261201.md §A):
+    # the product exposes a public feishu-webhook channel adapter
+    # (same class as telegram/discord/slack), so the bare word
+    # over-matched; the leak targets are the internal domain, the
+    # larksuite international domain, and the bot webhook path.
+    "feishu.cn", "larksuite", "/open-apis/bot/v2/hook/",
+    "rind_bot", "rind-bot", "agents-management",
     "workspaces/",
 ]
+
+# grandfathered public-record exceptions (audit-signed 2026-12-01):
+# NEVER add new entries without an audit sign-off.
+LEGACY_AUTHORS = {"Rind<rind@local>"}
+LEGACY_COMMITS = {"1584687"}   # Phase 3 M3, CJK subject, pre-gate push
 
 PERSONAL_AUTHOR = re.compile(
     r"^(?!0x1512<131221908\+0x1512@users\.noreply\.github\.com>$)"
@@ -100,7 +112,7 @@ def check_authors() -> list[str]:
     problems = []
     ids = set(sh("git", "log", "--format=%an<%ae>").splitlines())
     for ident in sorted(ids):
-        if not ident.startswith("0x1512"):
+        if not ident.startswith("0x1512") and ident not in LEGACY_AUTHORS:
             problems.append(
                 f"non-project author identity in history: {ident!r}")
     return problems
@@ -110,7 +122,7 @@ def check_subject_language() -> list[str]:
     problems = []
     subjects = sh("git", "log", "--format=%h %s").splitlines()
     for line in subjects:
-        if CJK.search(line):
+        if CJK.search(line) and not line.startswith(tuple(LEGACY_COMMITS)):
             problems.append(f"non-English commit subject: {line!r}")
     return problems
 
