@@ -130,8 +130,10 @@ def run(stdout: Any = None, *, root: "str | Path | None" = None,
         keep_root: bool = False) -> dict[str, Any]:
     """The four acts. Returns a machine-readable receipt; the console
     face prints it. ``write_brief``/``notify`` are the Phase 3 seams —
-    the defaults arrive with the §3/§4 milestones, the script itself is
-    final here."""
+    None keeps the production defaults (the §4 brief lands at
+    ``<root>/deliver/<oid>/brief.html`` via the worker's default face;
+    the order_done notification rides the §3 default notifier). An
+    injected callable replaces either; the script itself is final."""
     import sys
     stdout = stdout or sys.stdout
     tmp = Path(root) if root else Path(tempfile.mkdtemp(prefix="qsa-demo-"))
@@ -180,6 +182,8 @@ def run(stdout: Any = None, *, root: "str | Path | None" = None,
             print(f"  {oid}: {r.get('verdict', res['status'])}"
                   f"（oos_ic={r.get('oos_ic')}，{r.get('rounds_used', 0)} 轮）",
                   file=stdout)
+            if res.get("brief"):
+                print(f"    简报：{res['brief']}", file=stdout)
         n_verified = sum(1 for r in receipts
                          if (r.get("results") or {}).get("verdict")
                          == "verified")

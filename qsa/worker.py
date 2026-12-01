@@ -4,7 +4,9 @@ The THIN execution layer the CLI's ``qsa ask`` promises: acquire the
 order's worker lease, resume from the checkpoint if a predecessor left
 one, drive the Phase 2 :class:`~qsa.evoloop.EvolutionLoop` (verify-gate
 settlement semantics untouched), settle the research order in the
-hash-chained book, and hand the result to the brief/channel faces. This
+hash-chained book, write the §4 HTML brief (deliver/<oid>/brief.html —
+the default ``write_brief`` face since M4; injected faces replace it),
+hand the result to the channels face, and release the lease. This
 module OWNS no research logic of its own — generate/repair go through
 the Phase 2 §2.4 tier table (STRONG for code generation and repair,
 ``provider.decision_llm`` for the JSON decision face), the loop, the
@@ -321,9 +323,15 @@ def _run_order(root: Path, order_id: str, *, store: Store, worker_id: str,
                        "llm_calls": b.llm_calls}},
             worker_id=worker_id, fencing_token=token)
         brief_path = None
-        if write_brief is not None:
-            brief_path = write_brief(root=root, order_id=order_id,
-                                     results=results, worktree=wt)
+        if write_brief is None:
+            # §4 default (F-e closed here): the brief face rides the
+            # settle path — collect + render + deliver/<oid>/brief.html,
+            # the FIFTH deliverable file the worker seam promises. An
+            # injected write_brief (tests, custom faces) replaces it.
+            from .researchreport import write_brief as _default_write_brief
+            write_brief = _default_write_brief
+        brief_path = write_brief(root=root, order_id=order_id,
+                                 results=results, worktree=wt)
         if notify is not None:
             notify(kind="order_done", order_id=order_id,
                    payload={"verdict": results["verdict"],

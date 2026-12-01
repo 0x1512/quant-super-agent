@@ -771,3 +771,122 @@ def sensitivity_grid(rows: list[dict[str, Any]]) -> str:
                      f'style="color:{c}">{r["v"]}</div>'
                      f'<div class="senssub">{r.get("sub", "")}</div></div>')
     return '<div class="sens">' + "".join(cells) + "</div>"
+
+
+# ---------------------------------------------------------------- evolution
+# Phase 3 §4.2 (dim 7): the exploration trace of ONE order — slot×round
+# score polyline + fork/kill markers + the out-of-sample settlement
+# endpoints. Input = the STRUCTURED results.tsv rows only (E-2: kind +
+# columns, never log scraping); output = one static inline <svg> with
+# deterministic coordinates (data-* attributes carry the machine face,
+# test-matrix #19 asserts coordinates, not pixels).
+EVOLUTION_W = 640
+EVOLUTION_H = 200
+EVOLUTION_PAD = 10
+
+
+def evolution_svg(rows: list[dict[str, Any]], *,
+                  w: int = EVOLUTION_W, h: int = EVOLUTION_H,
+                  pad: int = EVOLUTION_PAD) -> str:
+    """Slot×round score evolution as one static inline SVG.
+
+    ``rows`` are evoloop.ResultsLedger.raw_rows() dicts (round/slot/
+    event/score/note, all strings). Rendering rules, all deterministic:
+
+    * one polyline per slot lineage from its ``score`` rows (x = round,
+      y = score, scaled to [pad, w-pad]×[pad, h-pad]);
+    * ``fork``/``kill`` events become marked points (△ fork up,
+      ▽ kill down) at their (round, slot) position on the slot's band;
+    * ``settled`` rows become square settlement endpoints, green for
+      ``verified=true`` notes, red otherwise (an honest negative is
+      drawn, never hidden);
+    * an empty/blank ledger yields an empty viewBox — a negative run
+      still renders its (empty) frame, it does not vanish.
+
+    Pure function; same rows in, same bytes out (byte-reproducibility
+    is pinned by the brief tests, design §4.4).
+    """
+
+    def _num(x: Any) -> "float | None":
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            return None
+        return v if v == v else None          # NaN is not a score
+
+    scores: dict[str, list[tuple[float, float]]] = {}
+    marks: list[tuple[float, str, str]] = []   # (slot, kind, round)
+    ends: list[tuple[float, str, str]] = []    # (slot, verified?, round)
+    for r in rows:
+        slot = str(r.get("slot", "-"))
+        ev = str(r.get("event", ""))
+        rnd = _num(r.get("round"))
+        if rnd is None:
+            continue
+        if ev == "score":
+            sc = _num(r.get("score"))
+            if sc is not None:
+                scores.setdefault(slot, []).append((rnd, sc))
+        elif ev in ("fork", "kill"):
+            marks.append((rnd, ev, slot))
+        elif ev == "settled":
+            note = str(r.get("note", ""))
+            ends.append((rnd, "verified=true" in note, slot))
+    lo = min((s for pts in scores.values() for _, s in pts), default=0.0)
+    hi = max((s for pts in scores.values() for _, s in pts), default=1.0)
+    if hi <= lo:
+        hi = lo + 1.0                          # flat/empty spread
+    rmax = max([rnd for rnd, _, _ in marks] + [rnd for rnd, _, _ in ends]
+               + [rnd for pts in scores.values() for rnd, _ in pts]
+               + [1.0])
+
+    def _x(rnd: float) -> float:
+        return pad + (rnd - 1) * (w - 2 * pad) / max(1.0, rmax - 1)
+
+    def _y(sc: float) -> float:
+        return pad + (1 - (sc - lo) / (hi - lo)) * (h - 2 * pad)
+
+    def _sy(slot: str) -> float:
+        pts = scores.get(slot) or []
+        return _y(pts[-1][1]) if pts else h / 2.0
+
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" '
+           'aria-label="exploration evolution trace" '
+           'class="evo">',
+           f'<line x1="{pad}" y1="{h - pad}" x2="{w - pad}" '
+           f'y2="{h - pad}" stroke="rgba(255,255,255,.08)"/>']
+    for slot in sorted(scores):
+        pts = sorted(scores[slot])
+        coords = " ".join(f"{_x(rnd):.1f},{_y(sc):.1f}"
+                          for rnd, sc in pts)
+        out.append(f'<polyline data-slot="{_svg_esc(slot)}" '
+                   f'points="{coords}" fill="none" stroke="{C_LS}" '
+                   'stroke-width="1.6" opacity="0.85"/>')
+    for rnd, ev, slot in marks:
+        cx, cy = _x(rnd), _sy(slot)
+        if ev == "fork":
+            kind, dy, color = "fork", -6, C_GOLD
+            pts_s = (f"{cx:.1f},{cy + dy:.1f} {cx - 5:.1f},"
+                     f"{cy + dy + 9:.1f} {cx + 5:.1f},{cy + dy + 9:.1f}")
+        else:
+            kind, dy, color = "kill", 6, C_G1
+            pts_s = (f"{cx:.1f},{cy + dy:.1f} {cx - 5:.1f},"
+                     f"{cy + dy - 9:.1f} {cx + 5:.1f},{cy + dy - 9:.1f}")
+        out.append(f'<polygon data-slot="{_svg_esc(slot)}" '
+                   f'data-event="{kind}" data-round="{rnd:g}" '
+                   f'points="{pts_s}" fill="{color}"/>')
+    for rnd, verified, slot in ends:
+        color = C_G5 if verified else C_G1
+        x, y = _x(rnd), _sy(slot)
+        out.append(f'<rect data-slot="{_svg_esc(slot)}" '
+                   f'data-event="settled" data-verified="{verified}" '
+                   f'data-round="{rnd:g}" x="{x - 4:.1f}" '
+                   f'y="{y - 4:.1f}" width="8" height="8" '
+                   f'fill="{color}"/>')
+    out.append("</svg>")
+    return "".join(out)
+
+
+def _svg_esc(text: Any) -> str:
+    return (str(text).replace("&", "&amp;").replace('"', "&quot;")
+            .replace("<", "&lt;").replace(">", "&gt;"))

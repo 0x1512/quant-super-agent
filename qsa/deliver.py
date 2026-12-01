@@ -12,7 +12,9 @@ directory a third party can re-verify WITHOUT trusting us:
         --out deliver/ORD-xxxx
     python -m qsa.deliver --verify deliver/ORD-xxxx --root work
 
-The package (four files, no more):
+The package (four files, plus the §4 ``brief.html`` as the automatic
+FIFTH file whenever the worker settle path wrote its brief into
+``deliver/<oid>/`` — see :func:`build`):
 
 * ``conclusion.md``   — the four-line card: conclusion first, the
   three key numbers, the evidence pointers, the reproduce command
@@ -58,9 +60,43 @@ def _card_numbers(results: dict[str, Any]) -> dict[str, Any]:
     return {k: results[k] for k in CARD_KEYS if k in results}
 
 
+def reproduce_lines(root: Path, order_id: str,
+                    resume_of: "str | None" = None) -> list[str]:
+    """The mechanical reproduce commands (deliver's face and the brief's
+    folded face share THIS ONE generator — never two hand-written
+    copies, design §4.2)."""
+    lines = [
+        "# reproduce — every command is offline & deterministic",
+        "# 1. walk the ledger the order lives in:",
+        f"python -m qsa.board --root {root}",
+        "# 2. re-open the exact order chain (hash-chained replay):",
+        f"python -c \"from qsa.orders import OrderBook; "
+        f"b=OrderBook('{root}/orders.jsonl'); "
+        f"print(b.orders['{order_id}']['history'])\"",
+    ]
+    if resume_of:
+        lines += [
+            f"# 3. this is a resume DELTA of {resume_of} — the prior",
+            "#    order's evidence packages the same way:",
+            f"python -m qsa.deliver --root {root} "
+            f"--order {resume_of} --out deliver/{resume_of}",
+        ]
+    return lines
+
+
 def build(root: Path, order_id: str, out: Path,
           size_door: int = SIZE_DOOR_BYTES) -> dict[str, Any]:
-    """Package one SETTLED order. Returns the manifest record."""
+    """Package one SETTLED order. Returns the manifest record.
+
+    Phase 3 §4.1 (dim 7): the WORKER settle path writes its §4 brief to
+    ``<root>/deliver/<oid>/brief.html`` before delivery; the manifest
+    iteration below packages EVERY file in ``out``, so a brief written
+    there rides as the FIFTH file automatically (matrix #21 — and the
+    size door/self-consistency logic applies to it unchanged). A
+    package built where no brief exists stays the legacy four files:
+    this module never renders one itself (the design's §4 face is the
+    worker's automatic write, ``researchreport.write_brief`` — not a
+    second rendering path here)."""
     book = OrderBook(Path(root) / "orders.jsonl")
     o = book.orders.get(order_id)
     if o is None:
@@ -94,22 +130,7 @@ def build(root: Path, order_id: str, out: Path,
         encoding="utf-8")
 
     # -- reproduce: mechanical, no trust required ----------------------
-    lines = [
-        "# reproduce — every command is offline & deterministic",
-        "# 1. walk the ledger the order lives in:",
-        f"python -m qsa.board --root {root}",
-        "# 2. re-open the exact order chain (hash-chained replay):",
-        f"python -c \"from qsa.orders import OrderBook; "
-        f"b=OrderBook('{root}/orders.jsonl'); "
-        f"print(b.orders['{order_id}']['history'])\"",
-    ]
-    if o.get("resume_of"):
-        lines += [
-            f"# 3. this is a resume DELTA of {o['resume_of']} — the prior",
-            "#    order's evidence packages the same way:",
-            f"python -m qsa.deliver --root {root} "
-            f"--order {o['resume_of']} --out deliver/{o['resume_of']}",
-        ]
+    lines = reproduce_lines(root, order_id, resume_of=o.get("resume_of"))
     (out / "reproduce.txt").write_text("\n".join(lines) + "\n",
                                        encoding="utf-8")
 
