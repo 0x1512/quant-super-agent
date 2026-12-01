@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v1.4 offense — one command: plan tree + auto crew + layered report.
+"""Offense — one command: plan tree + auto crew + layered report.
 
     python examples/run_offense.py [--work work/offense] [--full]
                                     [--workers N|auto] [--goal "..."]
@@ -18,7 +18,7 @@ fixture:
      survivors' rank signals, residualized
   5. mutation search: window sweeps over the parameterized families,
      residualized
-  5b. sandbox forge loop (v1.4): machine-detected gaps (missing panels,
+  5b. sandbox forge loop: machine-detected gaps (missing panels,
      promised-but-empty streams) trigger deterministic template codegen
      -> AST-whitelisted sandbox -> same residual yardstick; every row is
      tagged source=sandbox-forge + code fingerprint
@@ -26,7 +26,7 @@ fixture:
      the ORDER STATE MACHINE (admit freezes params; settle/refuse is
      mechanical); the report lists what earned a fast-lane ticket
 
-v1.4 orchestration, visible in artifacts:
+Orchestration, visible in artifacts:
 
   * PLAN TREE — the goal compiles to a fingerprinted Plan
     (qsa.planner); the run materializes it as research_tree.json with
@@ -40,7 +40,7 @@ v1.4 orchestration, visible in artifacts:
     leaderboard -> appendices (library manifest, sandbox-forge log,
     honesty). report.md is now qsa.researchreport output.
 
-Stages 2-5 run through the v1.3.1 DISPATCHER: jobs are pure,
+Stages 2-5 run through the DISPATCHER: jobs are pure,
 Pool.map preserves order, output is byte-identical to the sequential
 path for any N.
 
@@ -120,7 +120,7 @@ def main() -> int:
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
 
-    # ---- v1.4: plan tree (materialized, updated per stage) ---------------
+    # ---- plan tree (materialized, updated per stage) ----------------------
     plan = planner.intent_to_plan(args.goal)
     fp = planner.fingerprint(plan)
     ckpt = checkpoint.Checkpoint(work / "checkpoint", fp) if args.resume \
@@ -180,7 +180,7 @@ def main() -> int:
                       for tk, row in panel.items()}
                   for k, panel in inputs.items()}
     inputs["dates"] = dates
-    # ---- v1.4: honor the intent's universe (smallcap / exclude-smallcap)
+    # ---- honor the intent's universe (smallcap / exclude-smallcap)
     if plan.universe.get("name") != "top300" or plan.universe.get("exclude"):
         inputs = recompute.filter_universe(inputs, plan.universe)
         print(f"[universe] 意图指定 {plan.universe} -> "
@@ -195,7 +195,7 @@ def main() -> int:
           f"panels: {', '.join(sorted(k for k in inputs if k != 'dates'))}",
           flush=True)
 
-    # ---- v1.4: auto crew sizing ------------------------------------------
+    # ---- auto crew sizing --------------------------------------------------
     available = {k for k in inputs if k != "dates"}
     month_fams, day_fams, month_wins, day_wins = planner.windows_for(plan)
     streams = planner.streams_for(plan)
@@ -287,7 +287,7 @@ def main() -> int:
         print(f"[resume] checkpoint 复用 {ckpt.hits} 个作业结果，"
               f"实跑 {ckpt.misses} 个（指纹 {ckpt.fp}）", flush=True)
 
-    # ---- 5b. sandbox forge loop (v1.4) --------------------------------------
+    # ---- 5b. sandbox forge loop ---------------------------------------------
     full_needs: set[str] = set()
     for spec in factorlib.build_catalog(None):
         full_needs.update(spec.get("needs", ()))
@@ -344,7 +344,7 @@ def main() -> int:
             "recipe": r["desc"],
         }
         oid = book.create(params["hypothesis"], params, priority=4,
-                          note="v1.4 offense candidate"
+                          note="offense candidate"
                           + (" (sandbox-forge)" if r.get("source")
                              == "sandbox-forge" else ""))
         book.admit(oid, params)

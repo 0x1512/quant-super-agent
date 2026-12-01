@@ -1,4 +1,4 @@
-"""Tests for the offense module (v1.3).
+"""Tests for the offense module.
 
 The residual objective is the load-bearing wall — these tests pin it to
 manual OLS, orthogonality, and degradation behavior:

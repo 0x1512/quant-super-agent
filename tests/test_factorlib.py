@@ -1,4 +1,4 @@
-"""Tests for the factor library (v1.3).
+"""Tests for the factor library.
 
 Correctness pins:
 * every catalog entry builds on synthetic panels (all fields) without

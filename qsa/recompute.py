@@ -1,4 +1,4 @@
-"""Recompute — the honest half of followups (v1.4).
+"""Recompute — the honest half of followups.
 
 When a follow-up can change SCORES (universe swap, window change), the
 affected streams are re-run through the same dispatcher the full run

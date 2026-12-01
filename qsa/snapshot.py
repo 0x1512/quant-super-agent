@@ -287,7 +287,7 @@ def load_opens(out_dir: Path) -> dict[str, dict[str, float]]:
 
 
 def _load_panel(out_dir: Path, col: str) -> dict[str, dict[str, float]]:
-    """Generic optional-column loader (v1.3): {ticker: {date: value}},
+    """Generic optional-column loader: {ticker: {date: value}},
     empty when the column is absent — mirrors load_opens semantics."""
     fingerprint(out_dir)  # refuse to load anything that fails recon
     panel: dict[str, dict[str, float]] = {}
@@ -305,7 +305,7 @@ def _load_panel(out_dir: Path, col: str) -> dict[str, dict[str, float]]:
 
 
 def load_highs(out_dir: Path) -> dict[str, dict[str, float]]:
-    """{ticker: {date: high}} — empty without a high column (v1.3 range
+    """{ticker: {date: high}} — empty without a high column (range
     factors need it; synthetic worlds omit it)."""
     return _load_panel(out_dir, "high")
 

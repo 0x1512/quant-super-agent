@@ -1,4 +1,4 @@
-"""Tests for qsa.planner (v1.4 ①/③): intent -> Plan -> fingerprint -> tree.
+"""Tests for qsa.planner: intent -> Plan -> fingerprint -> tree.
 
 The planner is the front door of the product: one sentence in, a
 fingerprinted plan out. These tests pin:

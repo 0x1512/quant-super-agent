@@ -95,7 +95,7 @@ jobs:
         run: |
           python examples/run_discovery.py
           python examples/run_frontier.py
-      - name: v1.3 offense layer — cited factor library x residual objective (smoke, ~70s)
+      - name: offense layer — cited factor library x residual objective (smoke, ~70s)
         run: |
           python examples/run_offense.py --work "$RUNNER_TEMP/off1" | tee "$RUNNER_TEMP/off1_stdout.log"
           grep -q 'gate: OPEN' "$RUNNER_TEMP/off1_stdout.log"

@@ -30,7 +30,7 @@ P = {"thresh": 0.03, "min_months": 12, "workers": 2}
 
 
 def _make_prev_run(root: Path) -> Path:
-    """A minimal v1.3-shaped prior run: leaderboard + config."""
+    """A minimal offense-shaped prior run: leaderboard + config."""
     prev = root / "offense"
     prev.mkdir(parents=True, exist_ok=True)
     rows = [

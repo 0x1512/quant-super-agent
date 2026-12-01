@@ -1,4 +1,4 @@
-"""Tests for qsa.memreport (v1.4 ⑧) + the `standard` board kind.
+"""Tests for qsa.memreport + the `standard` board kind.
 
 只紧不松 is a falsifiable claim: the ratchet check must PASS on a
 monotone tightening history and FAIL on any loosening — wrong

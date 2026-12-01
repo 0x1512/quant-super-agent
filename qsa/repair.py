@@ -1,4 +1,4 @@
-"""Repair ladder — v1.4: classified, pre-registered data repairs.
+"""Repair ladder — classified, pre-registered data repairs.
 
 The showcase promise "中途出错，它自己换路" gets a mechanical floor
 here. Ingest violations are CLASSIFIED, and only repairs that are

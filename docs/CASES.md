@@ -9,9 +9,9 @@ with what cost / how to re-run) applies to every entry.
 
 | # | Case | One line |
 |---|---|---|
-| 1 | Top-300 baseline (v1.4 line) | the reference full run behind the status card |
-| 2 | Smallcap residual attack (v1.4.1) | one command, full panel, a forged factor clears the bar |
-| 3 | Forge turnaround (v1.4.0) | 1 measured gap → 6 sandbox candidates → 6 evaluated |
+| 1 | Top-300 baseline (smallcap-momentum line) | the reference full run behind the status card |
+| 2 | Smallcap residual attack | one command, full panel, a forged factor clears the bar |
+| 3 | Forge turnaround | 1 measured gap → 6 sandbox candidates → 6 evaluated |
 
 ---
 

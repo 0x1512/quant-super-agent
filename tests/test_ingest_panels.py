@@ -1,10 +1,10 @@
-"""v1.3 ingest panel extensions: optional high/low/amount/vwap columns.
+"""Ingest panel extensions: optional high/low/amount/vwap columns.
 
 Contract under test:
   * panel columns are all-or-nothing (every row or not requested at all);
   * values round-trip through snapshot panels exactly;
   * the MANIFEST records which panel columns were stored;
-  * omitting panel columns reproduces the pre-v1.3 format exactly
+  * omitting panel columns reproduces the baseline format exactly
     (backward compatibility).
 """
 import csv

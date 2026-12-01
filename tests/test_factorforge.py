@@ -1,4 +1,4 @@
-"""Tests for qsa.factorforge (v1.4 ⑥): sandbox factor generation loop.
+"""Tests for qsa.factorforge: sandbox factor generation loop.
 
 The loop must be closed AND honest:
 * gaps are machine-detected (missing panels, promised-but-empty streams)

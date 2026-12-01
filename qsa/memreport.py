@@ -1,4 +1,4 @@
-"""Memory report — v1.4 ⑧: the "越用越聪明" claim gets evidence.
+"""Memory report — the "越用越聪明" claim gets evidence.
 
 The blackboard (hash-chained, real incidents since v1.2) is the memory;
 this module turns it into a MEASURABLE statement:

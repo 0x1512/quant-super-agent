@@ -1,4 +1,4 @@
-"""Tests for qsa.researchreport (v1.4 ⑨): layered report.
+"""Tests for qsa.researchreport: layered report.
 
 Layering contract: archive strip first (one line of facts), then at
 most three four-line cards (是什么/多强/凭什么信/下一步), then the

@@ -1,4 +1,4 @@
-"""Tests for qsa.forkask (v1.4 ⑦): the fork card as a real question.
+"""Tests for qsa.forkask: the fork card as a real question.
 
 Contract: a decided fork is reused, never re-asked; an open fork asks a
 human with numbered options; invalid input re-prompts; EOF/empty falls

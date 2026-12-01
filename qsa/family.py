@@ -93,7 +93,7 @@ def make_cell(window: int, domain: str, variant: str) -> dict[str, Any]:
                            "window": window, "domain": domain,
                            "variant": variant,
                            "parent": "momentum family "
-                                     "(v1.4 smallcap momentum)"}}
+                                     "smallcap momentum line"}}
 
 
 def _make_build(days: int, domain: str,

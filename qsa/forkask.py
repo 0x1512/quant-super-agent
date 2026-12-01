@@ -1,4 +1,4 @@
-"""Fork ask — v1.4: the fork card becomes a real question to a human.
+"""Fork ask — the fork card becomes a real question to a human.
 
 The mechanism (raise_fork / decide / digest, append-only forks.jsonl)
 has existed since v1.2; what was missing is the CONVERSATION: the run

@@ -1,4 +1,4 @@
-"""Tests for qsa.recompute (v1.4 ② recompute side): universe filter and
+"""Tests for qsa.recompute (recompute side): universe filter and
 job estimation. The full re-run path shares the dispatcher the main run
 uses (pinned by test_dispatch / the offense suite); here we pin the
 policy arithmetic: bottom-quartile-by-amount = smallcap, exclusion keeps

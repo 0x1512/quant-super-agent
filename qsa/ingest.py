@@ -55,7 +55,7 @@ def ingest_csv(csv_path: Path, out_dir: Path, *, snapshot_id: str | None = None,
     replication gate recomputes neutralized metrics from them, so a meta
     swap breaks the fingerprint exactly like a price swap.
 
-    v1.3 (offense): high/low/amount/vwap are optional all-or-nothing
+    offense line: high/low/amount/vwap are optional all-or-nothing
     panel columns, same semantics as open — present on every row or not
     requested at all. They unlock the range/liquidity factor families
     (qsa/factorlib.py) on snapshots that carry them; older snapshots

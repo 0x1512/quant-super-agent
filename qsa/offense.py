@@ -1,4 +1,4 @@
-"""Offense — candidate production with a residual objective (v1.3).
+"""Offense — candidate production with a residual objective.
 
 The v1.1 zoo ranked candidates by raw IC; on a sample where 24 public
 factors share two or three latent axes, that mostly re-discovers clones.
@@ -183,7 +183,7 @@ def interaction_signal(a: Signal, b: Signal, op: str) -> Signal:
 def score_interaction(ranks: list[Signal], i: int, j: int, op: str,
                       names: list[str], inputs: dict[str, Any],
                       basis: list[Signal]) -> dict[str, Any]:
-    """Score one (rank_i, rank_j, op) blend — the unit of work the v1.3.1
+    """Score one (rank_i, rank_j, op) blend — the unit of work the dispatcher
     dispatcher ships to a worker process."""
     sig = interaction_signal(ranks[i], ranks[j], op)
     res = residualize(sig, basis)

@@ -1,4 +1,4 @@
-"""Tests for qsa.followup (v1.4 ②): conversational incremental research.
+"""Tests for qsa.followup: conversational incremental research.
 
 The load-bearing promise: a bar-only follow-up NEVER rescores — the
 cached rows are reused verbatim and only the verdict walk is redone;

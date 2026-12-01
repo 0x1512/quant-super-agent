@@ -1,4 +1,4 @@
-"""Factor library — the accumulated open-source catalog (v1.3 offense).
+"""Factor library — the accumulated open-source catalog (offense layer).
 
 Three families, every entry carrying its citation and its exact recipe
 in ``desc`` (the desc IS the spec: what it says is what the build does):

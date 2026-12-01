@@ -1,4 +1,4 @@
-"""Tests for the dispatcher (v1.3.1).
+"""Tests for the dispatcher.
 
 The load-bearing claim is the DETERMINISM CONTRACT: sharding the
 candidate space across worker processes must change nothing. These tests

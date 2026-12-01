@@ -1,6 +1,6 @@
-"""Research report layering — v1.4 ⑨.
+"""Research report layering.
 
-The v1.3 report was one flat leaderboard. The showcase promised a
+The offense report was one flat leaderboard. The showcase promised a
 LAYERED read instead — a reader should get the answer in the first
 screen and the receipts in the appendix:
 

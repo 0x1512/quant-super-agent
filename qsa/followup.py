@@ -1,4 +1,4 @@
-"""Followup — v1.4: conversational incremental research.
+"""Followup — conversational incremental research.
 
 The showcase promise "研报不是终点，是对话的开始" becomes mechanical
 here: a follow-up instruction is parsed, classified by what it can
@@ -123,7 +123,7 @@ def load_prev(work_dir: Path) -> dict[str, Any]:
     cfg_path = work_dir / "run_config.json"
     if cfg_path.exists():
         cfg = json.loads(cfg_path.read_text("utf-8"))
-    else:  # a v1.3 run: reconstruct the config from the report contract
+    else:  # a pre-planner run: reconstruct the config from the report contract
         cfg = {"thresh": 0.03, "min_months": 12, "workers": None,
                "goal": "(v1.3 run, no recorded goal)",
                "fingerprint": None}

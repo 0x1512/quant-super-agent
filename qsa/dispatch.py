@@ -1,4 +1,4 @@
-"""Dispatcher — v1.3.1: one orchestrator, N FactorMiner workers.
+"""Dispatcher — one orchestrator, N FactorMiner workers.
 
 The orchestrator splits the candidate space into lightweight JOB
 DESCRIPTORS and routes them to a pool of worker processes; each worker
@@ -49,7 +49,7 @@ def default_workers(requested: int | None = None) -> int:
     return max(1, min(4, os.cpu_count() or 1))
 
 
-# v1.4 — job-kind -> crew role (the showcase's 编制名, now in the logs)
+# job-kind -> crew role (the showcase's 编制名, now in the logs)
 ROLE_NAMES: dict[str, str] = {
     "zoo": "GateKeeper",      # baseline: the known-law yardstick
     "lib": "RepoSmith",       # cited factor library
@@ -57,16 +57,16 @@ ROLE_NAMES: dict[str, str] = {
     "mut": "SmokeRunner",     # window-variant trial runs
     "gate": "EnvSmith",       # environment & data checks
     "verify": "SmokeProbe",   # self-checks
-    "forge": "EnvSmith",      # sandbox gap-filling (v1.4 ⑥)
+    "forge": "EnvSmith",      # sandbox gap-filling
 }
 
 
 def auto_workers(n_jobs: int, cpu: int | None = None) -> int:
-    """v1.4 auto-扩编: pick N from the work at hand, not a fixed guess.
+    """Auto-扩编: pick N from the work at hand, not a fixed guess.
 
     Policy (pre-registered): N = clamp(ceil(jobs/8), 1, cpu, 16) —
     enough shards per worker to amortize spawn, never more workers than
-    cores, capped at 16. Byte-identical for any N (the v1.3.1 contract),
+    cores, capped at 16. Byte-identical for any N (the dispatcher contract),
     so this choice cannot move a single number; it only moves the clock.
     """
     cpu = cpu or os.cpu_count() or 1
@@ -78,7 +78,7 @@ def auto_workers(n_jobs: int, cpu: int | None = None) -> int:
 def manifest(run: str, workers: int, jobs_by_kind: dict[str, int],
              elapsed_s: float, out_path: "os.PathLike[str]" | None = None
              ) -> dict[str, Any]:
-    """v1.4 run manifest: which role took how many jobs, at what N."""
+    """Run manifest: which role took how many jobs, at what N."""
     m = {"run": run, "workers": workers,
          "jobs_by_kind": dict(jobs_by_kind),
          "jobs_by_role": {ROLE_NAMES.get(k, k): v

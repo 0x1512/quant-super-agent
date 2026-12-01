@@ -1,4 +1,4 @@
-"""Tests for qsa.repair (v1.4 ⑤): the self-repair ladder.
+"""Tests for qsa.repair: the self-repair ladder.
 
 Policy (pre-registered): missing_tail is repaired by truncating to the
 common calendar (floor 60 dates); everything else — duplicate pairs,

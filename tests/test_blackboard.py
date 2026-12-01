@@ -84,7 +84,7 @@ class TestBlackboard(unittest.TestCase):
         for k in KINDS:
             bb.post(k, "t", "b")
         self.assertEqual(len(bb), len(KINDS))   # kinds are a closed set
-        self.assertIn("standard", KINDS)        # v1.4 ratchet entries
+        self.assertIn("standard", KINDS)        # ratchet entries
 
     def test_search_case_insensitive(self):
         bb = Blackboard(self.path)

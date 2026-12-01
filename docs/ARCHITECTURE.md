@@ -1,4 +1,4 @@
-# Architecture (design; mechanism state as of v1.2)
+# Architecture (design; mechanism state as of v0.2.0, 0.x public line)
 
 Quant Super Agent runs the full quant research lifecycle as an **order-driven agent workflow**. This document describes the target architecture and how each component maps to mechanisms already validated in internal pilots (see [EVIDENCE.md](EVIDENCE.md)).
 
@@ -122,3 +122,54 @@ The gate is intentionally dumb and strict — it checks, in order:
 
 - The forge emulation is deterministic; data snapshots are immutable and fingerprinted.
 - Variance decomposition protocol: run the same order K times; data plane and gate are expected to be zero-variance, model-path decisions are not. The protocol separates the two and reports per-stage variance (pilot infrastructure logs every event append-only to make this measurable).
+
+## v0.3 modules (the agent-workflow plane, shipped on main)
+
+The four modules below are mechanism descriptions only — zero per-round
+numbers; every claim is reproducible by the cited command. All are
+research-only: no broker, no exchange, no API keys.
+
+### store — durable order book (`qsa/store.py`)
+
+SQLite in WAL mode, six tables (`triggers`, `orders`, `worker_leases`,
+`thread_subscriptions`, `outbox`, `checkpoints`). Worker leases carry a
+monotonically increasing `fencing_token`: a stale worker's write with an
+old token is hard-rejected, so a crashed-and-restarted crew cannot
+corrupt the book. The tests pin the fencing behavior.
+
+### evoloop — the mining loop (`qsa/evoloop.py`)
+
+Three concurrent slots per round, three stagnant rounds trigger
+elimination, an escalating fallback ladder on errors (retry → halve
+batch → skip candidate), `results.tsv` as an anti-rollback ledger, and a
+hard budget wall the loop cannot exceed (`python -m qsa.evoloop --help`).
+
+### liveboard — realtime observation (`qsa/liveboard.py`)
+
+A pure `snapshot()` function feeds three orthogonal faces: ANSI TUI
+(`qsa board` with no `--port`, or `python -m qsa.liveboard`), a
+localhost SSE stream with zero JavaScript (`qsa board --port N`, i.e.
+`python -m qsa.liveboard --port`), and a static panel dump
+(`python -m qsa.board`). Snapshot is pure, so TUI/SSE/panel render
+byte-identical state.
+
+### cli_json + mcp_bridge — the machine face (`qsa/cli_json.py`, `qsa/mcp_bridge.py`)
+
+Six research-only tools (`qsa_submit_order`, `qsa_order_status`,
+`qsa_watch_snapshot`, `qsa_recall_memory`, `qsa_verify_candidate`,
+`qsa_watchdog_explain`) behind a single `run_tool` dispatcher — the one
+source of truth for both the stdio MCP bridge (`initialize` /
+`tools/list` / `tools/call`, pure-stdlib JSON-RPC 2.0, protocol-only
+stdout) and the generated skill file
+(`.claude/skills/qsa/SKILL.md` via `tools/make_skill_md.py --check`).
+`qsa_submit_order` is the only write tool and is the double-write face
+of the console `ask` path (`qsa.cli.ask_core`): same planner compile,
+same hash-chain book, same store write — the console and the machine
+never diverge.
+
+```bash
+python -m qsa.mcp_bridge --root work          # stdio JSON-RPC
+python -m qsa.cli_json list                   # tool catalogue
+python -m qsa.cli_json call qsa_order_status '{"order_id":"..."}'
+python examples/run_overnight_team.py --root work/overnight   # boss-view demo
+```

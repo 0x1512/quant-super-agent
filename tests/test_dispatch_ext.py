@@ -1,4 +1,4 @@
-"""Tests for the v1.4 dispatch extensions: ROLE_NAMES, auto_workers,
+"""Tests for the dispatch extensions: ROLE_NAMES, auto_workers,
 manifest. The N-choice must be a pure function of (jobs, cpu) — pinned
 formula clamp(ceil(jobs/8), 1, cpu, 16) — and the manifest must name
 crew roles, not anonymous hands.

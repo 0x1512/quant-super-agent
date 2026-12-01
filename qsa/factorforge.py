@@ -1,4 +1,4 @@
-"""Factor forge — v1.4 ⑥: sandbox factor generation as a closed loop.
+"""Factor forge — sandbox factor generation as a closed loop.
 
 The showcase promise: 遇到缺口不是报错停止，而是自己补——生成候选、
 沙盒执行、同一把残差尺子评估、来源标注可追溯。 This module is that

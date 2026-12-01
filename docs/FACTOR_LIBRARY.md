@@ -1,6 +1,6 @@
-# v1.3 因子库（Offense Layer）与残差目标
+# 因子库（Offense Layer）与残差目标
 
-> 版本：v1.3 · 代码：`qsa/factorlib.py`（目录+构造）、`qsa/offense.py`（残差目标、成对交互、变异搜索）、`examples/run_offense.py`（一条命令流水线）。
+> 能力线：offense layer（研究线 v1.3 标签见 ROADMAP）· 代码：`qsa/factorlib.py`（目录+构造）、`qsa/offense.py`（残差目标、成对交互、变异搜索）、`examples/run_offense.py`（一条命令流水线）。
 > 纪律：每条因子带出处与公式；构造只读 ≤ t 的数据（与沙盒同一约定）；快照缺列的因子族自动不构建（`build_catalog(available)` 按面板过滤）；所有排序与结算由 `run_offense.py` 机器产出，本文不手写任何 IC 数字。
 
 ## 1. 目录（30 项，全部机器可构建）
@@ -61,7 +61,7 @@
 
 ## 2. 残差目标（offense 的核心判据）
 
-**动机**：zoo（v1.1）已把 24 个文献因子的裸 IC 榨干；继续报“裸 IC 更高”几乎必然是幸存者克隆。所以 v1.3 的判定对象是**对基正交化后的信号**：
+**动机**：zoo（v1.1）已把 24 个文献因子的裸 IC 榨干；继续报“裸 IC 更高”几乎必然是幸存者克隆。所以 offense 层的判定对象是**对基正交化后的信号**：
 
 ```
 对每个交易日 d：
@@ -107,6 +107,6 @@ python examples/run_offense.py --full --work /tmp/offense_full
 ## 6. 诚实边界（必读）
 
 1. 残差 IC 过门槛 = **快车道资格**，不是 alpha 证据。对外的任何收益主张仍欠 v1.0 全程（成本、容量、drawdown、三关、双跑、注入控制）。
-2. 库扫描本身是多重检验：30+18+30 个候选共享同一个 1210 日面板。run_offense 不做事后 deflation（那是 v1.0 工序，已排期为 v1.3.1 补丁），所以 leaderboard 的头部数字天然偏乐观——这正是订单里写“gauntlet still required”的原因。
+2. 库扫描本身是多重检验：30+18+30 个候选共享同一个 1210 日面板。run_offense 不做事后 deflation（那是 v1.0 工序，offense 线的既排补丁），所以 leaderboard 的头部数字天然偏乐观——这正是订单里写“gauntlet still required”的原因。
 3. 公式引用 = 论文原式转写，置信度标注在目录 `source` 字段；任何公式与论文不符都应视为 bug 并修。
 4. 本文与 `run_offense.py --full` 的机器输出互为镜像：报告里的每个数字都可以用同一命令重放。

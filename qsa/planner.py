@@ -1,4 +1,4 @@
-"""Planner — v1.4: one-sentence intent -> pre-registered plan + tree.
+"""Planner — one-sentence intent -> pre-registered plan + tree.
 
 The showcase promise "you give a goal, it lays out the research plan"
 becomes mechanical here. NO LLM in this module: the parser is a
@@ -34,7 +34,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-# pre-declared defaults — mirror examples/run_offense.py v1.3
+# pre-declared defaults — mirror examples/run_offense.py
 DEFAULTS: dict[str, Any] = {
     "thresh": 0.03,            # residual oos IC to earn an order
     "min_months": 12,

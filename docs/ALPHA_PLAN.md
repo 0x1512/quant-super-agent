@@ -87,7 +87,7 @@ to guess.
 Consequence: **Loop 1 = S3 family-tree search** (momentum × window ×
 domain × interaction, budgeted) — hypothesis supply must come from
 structured generation over the one family that ever showed life
-(v1.4 smallcap momentum), not from more literature transplants.
+(the smallcap momentum line), not from more literature transplants.
 Loop-1 metrics to seal per ALPHA_PLAN above.
 
 ## Loop 1 — CLOSED 2026-11-17: momentum family tree, second honest zero
