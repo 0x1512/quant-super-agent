@@ -11,10 +11,13 @@ adversarial review gate before admission.
 Zero third-party dependencies: Python >= 3.10 standard library only.
 """
 
-# Versioning policy (decided v1.3): new capability planes are rare; all
-# ongoing R&D ships as patch releases under the current minor line
-# (v1.3.0 -> v1.3.1 -> ...). The next release is v1.3.1.
-__version__ = "1.4.0"
+# Versioning policy (user directive 2026-12-01): ALL versions stay in the
+# 0.x line (0.2.0 -> 0.3.0 -> ...) until the owner explicitly approves the
+# 1.0.0 release. Historical internal milestone labels (v1.3.x / v1.4.0) in
+# older docs/docstrings are R&D narrative, NOT release versions; they get
+# cleaned up in the v0.3.0 docs pass. Canonical release version lives in
+# pyproject.toml and must match __version__.
+__version__ = "0.2.0"
 
 from .admission import evaluate  # noqa: F401  (re-exported for convenience)
 from . import checkpoint  # noqa: F401  (SUPERAGENT_PLAN #2: --resume)
