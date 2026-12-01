@@ -1,6 +1,6 @@
 """LLM adapters for the mining loop — provider-agnostic, offline-testable.
 
-Two implementations, zero third-party dependencies:
+Three implementations (plus one wrapper), zero third-party dependencies:
 
 * :class:`ScriptedLLM` replays a fixed queue of responses — the mining loop
   is fully deterministic and testable in CI with no network, no API key and
@@ -9,6 +9,9 @@ Two implementations, zero third-party dependencies:
   protocol via the standard library, so DeepSeek, OpenAI, vLLM, Ollama and
   friends all plug in with two environment variables:
   ``QSA_LLM_BASE_URL`` and ``QSA_LLM_API_KEY`` (plus ``QSA_LLM_MODEL``).
+* :class:`EscalatingLLM` (§2.4) wraps a fast/strong pair: two consecutive
+  FAST format failures escalate the call to STRONG exactly once, recorded
+  as ``escalated`` in the usage ledger.
 
 Every call is appended to a run log (JSONL: prompt, response, model, sha) —
 the run-level counterpart of evidence cards, so an agent run can be
@@ -164,3 +167,92 @@ def extract_json(text: str) -> dict[str, Any]:
                     return obj
                 raise LLMError("JSON payload is not an object")
     raise LLMError("unbalanced JSON in response")
+
+
+# ------------------------------------------------------------- escalation
+FAST_FORMAT_FAILURES = 2         # §2.4: consecutive FAST format failures
+                                 # before the call escalates to STRONG
+
+
+class EscalatingLLM(BaseLLM):
+    """The §2.4 escalation rule as a wrapper — the FAST tier's JSON face.
+
+    A JSON consumer (router decision, judgement plane) asks for one
+    object. The call goes to FAST; a FORMAT failure — the answer has no
+    parseable JSON object, judged mechanically by :func:`extract_json`,
+    never by string sniffing — retries the SAME call on FAST once. Two
+    consecutive FAST format failures escalate the call to STRONG
+    EXACTLY ONCE; there is no escalation loop. A STRONG format failure
+    ends the call with :class:`LLMError` (the caller's fallback policy
+    takes over, e.g. the offline rule verdict). Transport errors are
+    NOT format failures and are never escalated — they propagate
+    unchanged.
+
+    Ledger contract (§2.3): ``last_usage`` always carries the ANSWERING
+    call's usage plus ``escalated`` — ``False`` when FAST answered,
+    ``True`` when the escalation did (the row then carries the STRONG
+    layer/model, because those are the tokens actually spent). A call
+    that ends in an error leaves ``last_usage`` None (an errored call
+    produces no usage row — the UsageLedger discipline).
+    """
+
+    name = "escalating"
+
+    def __init__(self, fast: BaseLLM, strong: BaseLLM, *,
+                 max_fast_format_failures: int = FAST_FORMAT_FAILURES,
+                 run_log: Path | None = None) -> None:
+        super().__init__(run_log)
+        if int(max_fast_format_failures) < 1:
+            raise ValueError("max_fast_format_failures must be >= 1")
+        self.fast = fast
+        self.strong = strong
+        self.layer = getattr(fast, "layer", "fast")
+        self.model = getattr(fast, "model", getattr(fast, "name", "fast"))
+        self.max_fast_format_failures = int(max_fast_format_failures)
+        self.escalations = 0
+
+    @staticmethod
+    def _format_ok(text: str) -> bool:
+        try:
+            extract_json(text)
+        except LLMError:
+            return False
+        return True
+
+    def _usage_of(self, engine: BaseLLM, *, escalated: bool) -> dict[str, Any]:
+        usage = getattr(engine, "last_usage", None)
+        if usage is None:
+            # The adapter did not report usage: record exactly that
+            # (None token fields) instead of guessing.
+            usage = {"layer": getattr(engine, "layer", "unknown"),
+                     "model": getattr(engine, "model",
+                                      getattr(engine, "name", "unknown"))}
+        out = dict(usage)
+        out["escalated"] = escalated
+        return out
+
+    def complete(self, system: str, user: str) -> str:
+        text = ""
+        for _ in range(self.max_fast_format_failures):
+            text = self.fast.complete(system, user)
+            if self._format_ok(text):
+                self.last_usage = self._usage_of(self.fast, escalated=False)
+                self._log(system, user, text)
+                return text
+        # Two consecutive FAST format failures → STRONG, exactly once.
+        text = self.strong.complete(system, user)
+        self.escalations += 1
+        if not self._format_ok(text):
+            self.last_usage = None       # errored call: nothing to audit
+            raise LLMError(
+                f"escalated STRONG call also failed format ({text[:80]!r})"
+                " — no further escalation (§2.4)")
+        self.last_usage = self._usage_of(self.strong, escalated=True)
+        self._log(system, user, text)
+        return text
+
+    def complete_json(self, system: str, user: str) -> dict[str, Any]:
+        """The JSON consumer's entry point: complete (with escalation)
+        and parse. Raises :class:`LLMError` when even the escalated
+        answer carries no JSON object."""
+        return extract_json(self.complete(system, user))

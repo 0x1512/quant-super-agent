@@ -37,11 +37,13 @@ __all__ = [
 USAGE_FILENAME = "usage.jsonl"
 
 #: The ledger's fixed field set (§2.3). ``layer`` is the routing tier
-#: ("fast" | "strong"), ``model`` the concrete model name. ``worker`` /
-#: ``order_id`` attribute the row to the lease holder that wrote it.
+#: ("fast" | "strong"), ``model`` the concrete model name, ``escalated``
+#: the §2.4 escalation flag (true = this call escalated FAST→STRONG).
+#: ``worker`` / ``order_id`` attribute the row to the lease holder that
+#: wrote it.
 USAGE_FIELDS = ("layer", "model", "prompt_tokens", "completion_tokens",
-                "total_tokens", "cached_tokens", "latency_s", "worker",
-                "order_id")
+                "total_tokens", "cached_tokens", "latency_s", "escalated",
+                "worker", "order_id")
 
 
 class UsageLedger:
@@ -77,6 +79,12 @@ class UsageLedger:
                             getattr(self.llm, "name", "unknown"))
             usage = {"layer": layer, "model": model}
         row = {field: usage.get(field) for field in USAGE_FIELDS[:7]}
+        # §2.4 escalation flag: a routing FACT, not a measurement — a
+        # call either escalated or it did not, so a missing flag is
+        # False (the row IS the record of this call). Contrast token
+        # fields above, where a missing value stays None (never
+        # invented).
+        row["escalated"] = bool(usage.get("escalated"))
         row["worker"] = self.worker
         row["order_id"] = self.order_id
         self.path.parent.mkdir(parents=True, exist_ok=True)
