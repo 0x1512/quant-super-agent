@@ -367,9 +367,24 @@ class EvolutionLoop:
 
     def _fence_round(self, summary: dict[str, Any]) -> None:
         """The two round-end fenced writes (§1.7). Raises LeaseLostError
-        on a lost lease — after which this worker never writes again."""
+        on a lost lease — after which this worker never writes again.
+
+        The summary carries a worker-reported ``budget`` block (Phase 2
+        dim 9): the live LoopBudget counters, so the watchdog Layer1 W3
+        rule can RECONSTRUCT the budget and call ``exhausted()`` — the
+        same judgment object, read through structured fields, no
+        log-scraping (audit E-2). Additive keys only: every Phase 2 M1
+        summary key is preserved verbatim.
+        """
         if self.store is None:
             return
+        b = self.budget
+        summary = dict(summary)
+        summary.setdefault("budget", {
+            "max_rounds": b.max_rounds, "rounds_used": b.rounds_used,
+            "wall_clock_s": b.wall_clock_s,
+            "elapsed_s": b.clock() - b.started_at,
+            "max_llm_calls": b.max_llm_calls, "llm_calls": b.llm_calls})
         self.store.set_order_summary(self.order_id, summary,
                                      worker_id=self.worker_id,
                                      fencing_token=self.fencing_token)

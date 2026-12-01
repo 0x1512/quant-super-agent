@@ -482,6 +482,18 @@ class Store:
                           "fencing_token", "heartbeat_at", "expires_at"), r))
                 for r in rows]
 
+    def list_leases(self) -> list[dict]:
+        """Every live lease row (Phase 2 dim 9: Layer2's read face — it
+        needs each worker's ``worktree_path`` to find its results.tsv).
+        Pure SELECT; the schema stays the frozen Phase 1 surface."""
+        rows = self._conn.execute(
+            "SELECT order_id, worker_id, worktree_path, fencing_token, "
+            "heartbeat_at, expires_at FROM worker_leases "
+            "ORDER BY order_id, worker_id").fetchall()
+        return [dict(zip(("order_id", "worker_id", "worktree_path",
+                          "fencing_token", "heartbeat_at", "expires_at"), r))
+                for r in rows]
+
     # --------------------------------------------------------- subscriptions
     def bind_thread(self, thread_id: str, order_id: str,
                     worker_id: str) -> None:

@@ -107,6 +107,7 @@ class Daemon:
         self.tick_s = tick_s
         self.clock = clock                      # None = wall clock
         self.lease_store_path = config.get("lease_store")   # opt-in patrol
+        self.config_spin_watch = bool(config.get("spin_watch"))  # opt-in L2
         self._lease_store = None
         self.procs: dict[str, subprocess.Popen] = {}
         self.restarts: dict[str, list[float]] = {n: [] for n in self.services}
@@ -117,11 +118,20 @@ class Daemon:
         self._stop = False
 
     # ----------------------------------------------------------- ledgers
-    def _incident(self, kind: str, service: str, detail: str) -> None:
+    def _incident(self, kind: str, service: str, detail: str,
+                  fields: "dict | None" = None) -> None:
+        """Append an incident row. ``fields`` (Phase 2 dim 9, F-4) adds
+        STRUCTURED keys (e.g. seq/stage on a lease-takeover) alongside
+        the text detail — machine-readable resume points without
+        string-scanning (audit E-2). ``fields=None`` (every legacy
+        caller) writes a row byte-identical to the Phase 1 format.
+        """
         p = self.dir / "incidents.jsonl"
-        line = json.dumps({"ts": time.time(), "kind": kind,
-                           "service": service, "detail": detail},
-                          ensure_ascii=False)
+        row = {"ts": time.time(), "kind": kind,
+               "service": service, "detail": detail}
+        if fields:
+            row.update(fields)
+        line = json.dumps(row, ensure_ascii=False)
         with p.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 
@@ -280,7 +290,15 @@ class Daemon:
                       + (f"; resume from checkpoint seq={cp['seq']} "
                          f"stage={cp['stage']}" if cp else
                          "; no checkpoint"))
-            self._incident("lease-takeover", "lease-patrol", detail)
+            # F-4 (Phase 2 dim 9): the resume point ALSO lands as
+            # structured JSON keys on the same incident — the detail
+            # string above stays byte-identical to the Phase 1 format,
+            # and a missing checkpoint reports seq=None/stage=None
+            # (never invented values).
+            fields = ({"seq": cp["seq"], "stage": cp["stage"]} if cp
+                      else {"seq": None, "stage": None})
+            self._incident("lease-takeover", "lease-patrol", detail,
+                           fields=fields)
             taken.append({"order_id": oid, "token": new_token,
                           "from_worker": lease["worker_id"],
                           "from_token": lease["fencing_token"]})
@@ -290,6 +308,18 @@ class Daemon:
         if self._lease_store is not None:
             self._lease_store.close()
             self._lease_store = None
+
+    def _spin_watch_tick(self) -> None:
+        """Layer2 spin sweep (Phase 2 dim 9), opt-in via config
+        ``spin_watch`` — the Phase 1 ``lease_store`` pattern: absent →
+        a no-op and the legacy behavior is bit-identical. Requires the
+        patrol's lease store (it needs each worker's ``worktree_path``);
+        advice-only: it writes spin_suspected incidents, never forks,
+        kills or settles anything."""
+        if not self.config_spin_watch or self._lease_store is None:
+            return
+        from . import watchdog as W                   # lazy: optional plane
+        W.layer2_tick(self.root, store=self._lease_store)
 
     def run(self, max_ticks: int | None = None) -> dict:
         self._reap_stale()
@@ -316,6 +346,7 @@ class Daemon:
                         if not self._degrade_if_flapping(name, now):
                             self._spawn(name)
             self._lease_patrol_tick()
+            self._spin_watch_tick()
             self._write_state()
             ticks += 1
             if self._stop or (max_ticks is not None and ticks >= max_ticks):
