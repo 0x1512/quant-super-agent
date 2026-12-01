@@ -108,9 +108,9 @@ jobs:
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
             | python -m qsa.mcp_bridge --root "$RUNNER_TEMP/mcp1" > "$RUNNER_TEMP/mcp_out.jsonl"
-          python - <<'EOF'
+          python - <<EOF
           import json
-          frames = [json.loads(l) for l in open("mcp_out.jsonl")]
+          frames = [json.loads(l) for l in open("$RUNNER_TEMP/mcp_out.jsonl")]
           assert any(f.get("id") == 1 and "result" in f for f in frames), "no initialize result"
           tl = next(f for f in frames if f.get("id") == 2)
           names = {t["name"] for t in tl["result"]["tools"]}

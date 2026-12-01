@@ -5,6 +5,29 @@ where each round's measurements land**. Newest first. Full evidence
 inventory: [EVIDENCE.md](EVIDENCE.md); case archive with reproduce
 commands: [CASES.md](CASES.md).
 
+## 2026-12-01 — CI fix: machine-face step reads MCP output via $RUNNER_TEMP absolute path
+
+CI run 46633224345: all 4 matrix legs red on the "v0.3.0 machine face"
+step (GateKeeper diagnosis, reproduced locally). Root cause: the heredoc
+assertion read `open("mcp_out.jsonl")` — a relative path — while the
+bridge output was written to `$RUNNER_TEMP/mcp_out.jsonl`. On GitHub
+runners the step cwd is the checkout, so the relative path never exists
+(FileNotFoundError); local runs only passed because the working directory
+happened to coincide with `$RUNNER_TEMP`.
+
+Fix (GateKeeper plan A, minimal): the heredoc now reads
+`open("$RUNNER_TEMP/mcp_out.jsonl")` and the delimiter is unquoted
+(`<<EOF` instead of `<<'EOF'`) so the shell expands `$RUNNER_TEMP`
+before Python runs. No other line in the step changed; SKILL-MD-OK and
+OVERNIGHT-OK segments untouched.
+
+Verification (runner-simulated: cwd = repo root, `RUNNER_TEMP=/tmp/cifix-t`):
+pre-fix command reproduces `FileNotFoundError: 'mcp_out.jsonl'` (exit 1);
+post-fix step block (verbatim from ci.yml) prints MCP-TOOLS-6-OK,
+SKILL-MD-OK, OVERNIGHT-OK (exit 0). `make verify`: 861 passed,
+1 skipped — count unchanged. check_public / check_tree / check_readme
+/ check_links all clean.
+
 ## 2026-11-18 — v0.1.0: repository re-seeded (fresh public history)
 
 The public repository was re-seeded today as **v0.1.0**: a single
