@@ -19,14 +19,22 @@ Rules (mechanical, no discretion):
 from __future__ import annotations
 
 import sys
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 
 def ask(cards: Any, fork_id: str, *, question: str,
         options: list[dict[str, str]], recommended: str, default: str,
         rationale: str = "", stdin: TextIO | None = None,
-        stdout: TextIO | None = None) -> dict[str, Any]:
-    """Raise (if new) and decide (or reuse) a fork. Returns a record."""
+        stdout: TextIO | None = None,
+        notify: "Callable | None" = None) -> dict[str, Any]:
+    """Raise (if new) and decide (or reuse) a fork. Returns a record.
+
+    ``notify`` is the Phase 3 §3.3 moment ② seam: when a fork is NEWLY
+    raised (no decision yet — the human-input path is being entered),
+    the caller may hand in ``channels.make_notifier(...)`` so a
+    ``fork_pending`` message lands in the outbox (hour-cap constructed
+    via the dedupe hour bucket). Default None → behavior byte-identical
+    to the pre-Phase-3 face."""
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     card = cards.raise_fork(fork_id, question, options, recommended,
@@ -37,6 +45,14 @@ def ask(cards: Any, fork_id: str, *, question: str,
               f"不再问人", file=stdout)
         return {"fork_id": fork_id, "choice": d["choice"], "reused": True,
                 "applied_default": d.get("by") == "default-policy"}
+
+    if notify is not None:
+        notify(kind="fork_pending", order_id=fork_id,
+               payload={"fork_id": fork_id, "question": question,
+                        "options": [{"label": o.get("label", ""),
+                                     "desc": o.get("desc", "")}
+                                    for o in options],
+                        "default": default, "recommended": recommended})
 
     labels = [o["label"] for o in options]
     print(f"\n[拍板需要你] {fork_id}: {question}", file=stdout)

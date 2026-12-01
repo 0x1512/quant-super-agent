@@ -615,6 +615,33 @@ class Store:
             return status
         return self._tx(work)
 
+    def outbox_message_id(self, channel: str, kind: str,
+                          dedupe_key: str) -> str:
+        """The message_id an enqueue WOULD produce (sha256[channel,
+        kind, dedupe_key]) — the pre-check face the notify layer uses
+        to tell a new enqueue from an idempotent replay."""
+        return _hash32([channel, kind, dedupe_key])
+
+    def outbox_status(self, message_id: str) -> "str | None":
+        """The current status of one outbox row (None = unknown id).
+        Read-only; lets the notify layer tell a NEW enqueue from an
+        idempotent replay (the suppression audit)."""
+        row = self._conn.execute(
+            "SELECT status FROM outbox_messages WHERE message_id=?",
+            (message_id,)).fetchone()
+        return row[0] if row else None
+
+    def mark_outbox_gone(self, message_id: str) -> bool:
+        """Permanent-failure path (Phase 3 §3.2): a message whose
+        channel is unknown/unconfigured must not burn the 8-attempt
+        backoff ladder — mark it gone in one statement. Returns False
+        for an unknown id."""
+        cur = self._conn.execute(
+            "UPDATE outbox_messages SET status='gone' "
+            "WHERE message_id=? AND status='pending'", (message_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
     # ------------------------------------------------------------ checkpoints
     def save_checkpoint(self, order_id: str, seq: int, stage: str,
                         snapshot: Any) -> None:

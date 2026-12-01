@@ -243,6 +243,13 @@ def _run_order(root: Path, order_id: str, *, store: Store, worker_id: str,
     if o["state"] == "admitted":
         book.start(order_id)          # frozen params re-checked by start()
 
+    if notify is None:
+        # §3.3 moment ① default: the settle path funnels into the
+        # configured channels (缺省仅 LocalJSONL，绝不外发) through the
+        # outbox's idempotent enqueue. An injected notify replaces it.
+        from . import channels                    # lazy: no import cycle
+        notify = channels.make_notifier(store, root, clock=clock)
+
     wt = Path(worktree) if worktree else root / WORKTREE_DIRNAME / order_id
     # -- lease (Phase 1 face): a live lease means a colleague is on it
     try:

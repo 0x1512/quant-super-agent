@@ -54,6 +54,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Callable
 
 from . import tasks as T
 
@@ -301,12 +302,19 @@ def _running_orders(store) -> list[str]:
 
 
 def layer1_tick(root: Path, *, store=None, clock=None,
-                wall_budget_s: "float | None" = None) -> list[dict]:
+                wall_budget_s: "float | None" = None,
+                notify_severe: "Callable | None" = None) -> list[dict]:
     """Layer1: the four hard rules in one read-only pass (<0.3s on
     fixture state). Silent guardian: zero output when everything is
     healthy. ``store`` is the already-open lease store (the daemon
     patrol's handle); without it only the file-plane rules (W1/W2 book
-    part) run."""
+    part) run.
+
+    ``notify_severe`` is the Phase 3 §3.3 moment ③ seam (opt-in,
+    keyword-only): for every incident whose attribution is in
+    channels.SEVER_KINDS the caller's notifier fires with kind=
+    watchdog_severe. Default None → byte-identical to the pre-Phase-3
+    face (the rules stay read-only; the push is the caller's choice)."""
     root = Path(root)
     incidents = _w1_fib_tamper(root)
     w2_rows, book_states = _w2_book_transitions(root)
@@ -315,6 +323,9 @@ def layer1_tick(root: Path, *, store=None, clock=None,
     incidents += _w3_budget(store, root, clock=clock,
                             wall_budget_s=wall_budget_s)
     incidents += _w4_lease_lost(store, root)
+    if notify_severe is not None:
+        from . import channels                    # lazy: no import cycle
+        channels.dispatch_severe(notify_severe, incidents)
     return incidents
 
 
