@@ -259,5 +259,98 @@ class OfflineGates(unittest.TestCase):
         self.assertEqual(len(manifest["honest_notes"]), 3)
 
 
+class P0CapDerivation(unittest.TestCase):
+    """Regression: phase_p0's cap-derivation block must stay executable.
+
+    HEAD once shipped a NameError here — the block references the
+    module-level DEFAULT_QPM_CAP / DEFAULT_MAX_IN_FLIGHT and the import
+    was missing, so the first P0 crashed AFTER all four rungs had been
+    probed (offline tests never reach this code). These tests drive
+    phase_p0 to completion with a fake probe instrument (no network,
+    no threads — _probe_rung is replaced entirely) and assert the
+    derivation output; if the two names go missing again, the
+    derivation itself raises NameError and the test goes red.
+    """
+
+    ENV = {"QSA_LLM_BASE_URL": "http://127.0.0.1:8787/v1",
+           "QSA_LLM_API_KEY": "", "QSA_LLM_MODEL": "gateway-model"}
+
+    @staticmethod
+    def _fake_probe_rung(rows_factory):
+        """Deterministic stand-in for _probe_rung: ``rows_factory``
+        maps in_flight -> probe rows; the wall time is fixed so the
+        observed QPM is a pure function of the canned rows."""
+        def fake(base_url, api_key, model, in_flight, probes_per_thread):
+            rows = []
+            for _ in range(in_flight * probes_per_thread):
+                rows.append(rows_factory(in_flight))
+            return rows, 0.05
+        return fake
+
+    def test_clean_ladder_completes_and_clamps_to_defaults(self):
+        """The exact crash scenario: all four rungs probe cleanly, then
+        the cap derivation runs — clamped at the standing defaults."""
+        from unittest.mock import patch
+
+        def clean_row(_in_flight):
+            return {"ok": True, "status": 200, "latency_s": 0.2,
+                    "retry_after": None}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            work.mkdir()
+            with patch.object(runner, "_probe_rung",
+                              self._fake_probe_rung(clean_row)), \
+                 patch.object(runner, "P0_COOLDOWN_S", 0.0):
+                calibration = runner.phase_p0(self.ENV, work,
+                                              probes_per_thread=1)
+            # derivation executed past the ladder: every rung measured,
+            # and the calibration artifact landed on disk
+            self.assertEqual([r["in_flight"] for r in calibration["rungs"]],
+                             list(runner.P0_RUNGS))
+            self.assertFalse(calibration["timeboxed"])
+            self.assertFalse(calibration["contested"])
+            # quiet-window clamp: a fast gateway may not RAISE the caps
+            self.assertEqual(calibration["qpm_cap"], runner.DEFAULT_QPM_CAP)
+            self.assertEqual(calibration["max_in_flight"],
+                             runner.DEFAULT_MAX_IN_FLIGHT)
+            self.assertTrue(calibration["clamped_to_defaults"])
+            persisted = json.loads(
+                (work / "calibration.json").read_text(encoding="utf-8"))
+            self.assertEqual(persisted["qpm_cap"], runner.DEFAULT_QPM_CAP)
+
+    def test_contested_ladder_falls_back_and_floors_in_flight(self):
+        """All rungs throttled (the gateway's 503 face): the derivation
+        still runs — caps come from the contested rungs, in-flight
+        floors at 1 (no clean peak to stand on), and the calibration
+        is marked contested."""
+        from unittest.mock import patch
+
+        def throttled_row(_in_flight):
+            return {"ok": False, "status": 503, "latency_s": 0.2,
+                    "retry_after": 1.0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            work.mkdir()
+            with patch.object(runner, "_probe_rung",
+                              self._fake_probe_rung(throttled_row)), \
+                 patch.object(runner, "P0_COOLDOWN_S", 0.0):
+                calibration = runner.phase_p0(self.ENV, work,
+                                              probes_per_thread=1)
+        self.assertTrue(calibration["contested"])
+        self.assertEqual(calibration["peak_clean_in_flight"], 0)
+        self.assertEqual(calibration["max_in_flight"], 1)
+        self.assertEqual(calibration["qpm_cap"], runner.DEFAULT_QPM_CAP)
+        self.assertTrue(calibration["clamped_to_defaults"])
+
+    def test_default_cap_names_exist_on_the_runner_module(self):
+        """The import-face belt: the derivation's two free variables
+        must be resolvable as module attributes (the original defect
+        was exactly these names missing from the module namespace)."""
+        self.assertTrue(hasattr(runner, "DEFAULT_QPM_CAP"))
+        self.assertTrue(hasattr(runner, "DEFAULT_MAX_IN_FLIGHT"))
+
+
 if __name__ == "__main__":
     unittest.main()
