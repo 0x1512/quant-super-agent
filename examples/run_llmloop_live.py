@@ -82,7 +82,8 @@ sys.path.insert(0, str(ROOT))
 from qsa.llm import OpenAICompatLLM, ScriptedLLM, LLMError, _usage_from_body  # noqa: E402
 from qsa.mining import SYSTEM_HYPOTHESIS, run_order  # noqa: E402
 from qsa.rategovernor import (  # noqa: E402
-    DEFAULT_CAPS_SOURCE, THROTTLE_STATUS_CODES, CircuitOpen, RateGovernor,
+    DEFAULT_CAPS_SOURCE, DEFAULT_MAX_IN_FLIGHT, DEFAULT_QPM_CAP,
+    THROTTLE_STATUS_CODES, CircuitOpen, RateGovernor,
     caps_from_calibration, retry_after_seconds)
 from qsa.snapshot import canonical_json, sha256_bytes  # noqa: E402
 
