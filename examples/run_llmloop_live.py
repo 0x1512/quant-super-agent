@@ -5,9 +5,11 @@ scaling, phase by phase, under a calibrated rate governor.
 Implements the experiment design (llmloop-live-01-spec, 2026-12-02):
 
   p0   rate-ladder calibration — empty probes climb 1→2→4→8 in-flight,
-       measuring latency spread and the 429 boundary; writes the
-       calibration JSON (``qpm_cap`` = measured sustainable QPM × 0.5,
-       ``max_in_flight`` = clean peak − 1) that caps every later phase.
+       measuring latency spread and the throttle boundary (429 and the
+       gateway faces 502/503/504, equal weight); writes the
+       calibration JSON (``qpm_cap`` = min(measured sustainable QPM × 0.5,
+       default), ``max_in_flight`` = min(clean peak − 1, default)) that
+       caps every later phase.
        P0 is the measuring instrument: it deliberately bypasses the
        bucket it will later configure, honors Retry-After with a
        bounded sleep, and keeps the breaker disabled because probing
@@ -21,8 +23,9 @@ Implements the experiment design (llmloop-live-01-spec, 2026-12-02):
   p2a  parallel throughput — 8 independent mining units (each its own
        family + work subdirectory) at K ∈ {1,2,4,8} threads sharing
        one RateGovernor; measures the speedup curve, observed QPM,
-       429 counts, and mechanically verifies family isolation
-       (zero-tolerance: any cross-family row fails the run).
+       throttle counts (by HTTP status), and mechanically verifies
+       family isolation (zero-tolerance: any cross-family row fails
+       the run).
   p2b  replay parity — the recorded run logs are replayed as
        ScriptedLLM queues (each prompt hash-checked against the
        recording) through a dispatch pool at K ∈ {1,2,4,8}; the output
@@ -79,7 +82,8 @@ sys.path.insert(0, str(ROOT))
 from qsa.llm import OpenAICompatLLM, ScriptedLLM, LLMError, _usage_from_body  # noqa: E402
 from qsa.mining import SYSTEM_HYPOTHESIS, run_order  # noqa: E402
 from qsa.rategovernor import (  # noqa: E402
-    CircuitOpen, RateGovernor, caps_from_calibration, retry_after_seconds)
+    DEFAULT_CAPS_SOURCE, THROTTLE_STATUS_CODES, CircuitOpen, RateGovernor,
+    caps_from_calibration, retry_after_seconds)
 from qsa.snapshot import canonical_json, sha256_bytes  # noqa: E402
 
 OUT = ROOT / "work" / "llmloop_live"
@@ -116,10 +120,12 @@ HONEST_NOTES = (
     "recorded transcript replaces the LLM, so LLM nondeterminism is "
     "eliminated and the assertion is mechanical. Live rounds (p1/p2a) "
     "are evidence artifacts, never byte-level claims.",
-    "Caps precedence is cli > calibration > defaults; the calibration "
-    "caps are measured (sustainable QPM × 0.5, clean peak − 1). Any "
-    "provider rate-limit documentation number travels as "
-    "doc_reference corroboration — measurement wins.",
+    "Caps precedence is cli > calibration > defaults, but a "
+    "calibration value may only LOWER a cap (min-clamped against the "
+    "EnvSmith-measured defaults: QPM 20, in-flight 4) — an explicit "
+    "CLI value is honored verbatim. Throttle handling treats "
+    "429/502/503/504 with equal weight (the gateway's congestion "
+    "face), honors Retry-After, and records the HTTP status verbatim.",
     "No alpha claim is made or upgraded by this run: the "
     "deflation/gauntlet debt is unchanged and nothing here promotes "
     "evidence to a frozen surface.",
@@ -163,17 +169,25 @@ def tree_digest(root: Path) -> str:
 
 
 def require_env() -> dict[str, str]:
-    """The offline-default gate: a live phase without the full env trio
-    is a usage error, not a soft warning."""
+    """The offline-default gate: a live phase without the required env
+    is a usage error, not a soft warning.
+
+    The gateway-facing endpoint needs no credential, so
+    ``QSA_LLM_API_KEY`` is optional — only the base URL and the model
+    id are required. A key, when present, still travels exclusively
+    via env (never flags or files).
+    """
     env = {name: os.environ.get(name, "").strip()
            for name in ("QSA_LLM_BASE_URL", "QSA_LLM_API_KEY",
                         "QSA_LLM_MODEL")}
-    missing = [name for name, value in env.items() if not value]
+    missing = [name for name in ("QSA_LLM_BASE_URL", "QSA_LLM_MODEL")
+               if not env[name]]
     if missing:
         raise SystemExit(
             "live phase requested but env not set: " + ", ".join(missing)
-            + " — set the QSA_LLM_* environment variables (key only via "
-              "env, never flags or files)")
+            + " — set the QSA_LLM_* environment variables (API key is "
+              "optional for a keyless gateway; when used it travels only "
+              "via env, never flags or files)")
     return env
 
 
@@ -221,15 +235,16 @@ class GovernedFlashLLM(OpenAICompatLLM):
     payload, same usage extraction — ``_usage_from_body`` stays the
     one source of truth for the usage shape) and replaces the blind
     two-attempt retry with governor-governed attempts: every attempt
-    acquires/releases a slot, a 429 (with its Retry-After header)
-    feeds the AIMD/breaker loop, a success records the AIMD step.
+    acquires/releases a slot, a throttle signal (429 or the gateway
+    faces 502/503/504, with its Retry-After header) feeds the
+    AIMD/breaker loop, a success records the AIMD step.
     Transport failures are mapped to :class:`LLMError` so the mining
     loop treats a governed stop as a blocked iteration — the graceful
     abort keeps completed units and never crashes the tree. Single
     flash layer only: there is deliberately no escalation wrapper.
     """
 
-    MAX_GOVERNED_ATTEMPTS = 30    # bounded even if 429s dodge the breaker
+    MAX_GOVERNED_ATTEMPTS = 30    # bounded even if throttles dodge the breaker
 
     def __init__(self, *args: Any, governor: RateGovernor, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -280,10 +295,14 @@ class GovernedFlashLLM(OpenAICompatLLM):
                 raise
             except urllib.error.HTTPError as exc:
                 self.governor.release_slot()
-                if exc.code == 429:
+                if exc.code in THROTTLE_STATUS_CODES:
+                    # EQUAL WEIGHT for 429 and the gateway faces
+                    # 502/503/504: upstream congestion surfaces as
+                    # failover/cooldown statuses carrying Retry-After.
                     self.governor.record_rate_limited(
-                        retry_after_seconds(exc.headers.get("Retry-After")))
-                    continue          # acquire_slot enforces the backoff
+                        retry_after_seconds(exc.headers.get("Retry-After")),
+                        status=exc.code)
+                    continue      # acquire_slot enforces the backoff
                 self.governor.record_error()
                 raise LLMError(
                     f"HTTP {exc.code} from chat completions "
@@ -298,7 +317,8 @@ class GovernedFlashLLM(OpenAICompatLLM):
             self._tally(body, started)
             return content
         raise LLMError(f"governed attempts exhausted "
-                       f"({self.MAX_GOVERNED_ATTEMPTS} tries, 429s persisted)")
+                       f"({self.MAX_GOVERNED_ATTEMPTS} tries, "
+                       f"throttles persisted)")
 
 
 # ------------------------------------------------------- replay harness
@@ -379,7 +399,8 @@ def _probe_rung(base_url: str, api_key: str, model: str, in_flight: int,
                 probes_per_thread: int) -> tuple[list[dict[str, Any]], float]:
     """Fire ``in_flight`` threads × sequential probes; returns the rows
     and the rung wall time. Threads honor Retry-After with a bounded
-    sleep so the ladder stays polite even while measuring 429s."""
+    sleep so the ladder stays polite even while measuring throttles
+    (429 and the gateway faces 502/503/504 alike)."""
     rows: list[dict[str, Any]] = []
     lock = threading.Lock()
 
@@ -388,7 +409,7 @@ def _probe_rung(base_url: str, api_key: str, model: str, in_flight: int,
         for _ in range(probes_per_thread):
             row = _probe_once(base_url, api_key, model, P0_PROBE_TIMEOUT_S)
             local.append(row)
-            if row["status"] == 429:
+            if row["status"] in THROTTLE_STATUS_CODES:
                 wait = min(row["retry_after"] or 1.0, P0_RETRY_AFTER_BOUND_S)
                 time.sleep(wait)
         with lock:
@@ -427,7 +448,13 @@ def phase_p0(env: dict[str, str], work: Path, *,
         for j, row in enumerate(rows):
             _append_jsonl(rows_path, {"rung": in_flight, "i": j, **row})
         lat = sorted(r["latency_s"] for r in rows)
-        n_429 = sum(1 for r in rows if r["status"] == 429)
+        n_throttled = sum(1 for r in rows
+                          if r["status"] in THROTTLE_STATUS_CODES)
+        by_status: dict[str, int] = {}
+        for r in rows:
+            if r["status"] in THROTTLE_STATUS_CODES:
+                key = str(r["status"])
+                by_status[key] = by_status.get(key, 0) + 1
         qpm = (len(rows) / (wall / 60.0)) if wall > 0 else 0.0
         latency = None
         if lat:
@@ -436,28 +463,42 @@ def phase_p0(env: dict[str, str], work: Path, *,
                        "p90": round(lat[int(0.9 * (len(lat) - 1))], 3),
                        "max": round(lat[-1], 3)}
         rungs.append({"in_flight": in_flight, "requests": len(rows),
-                      "ok": sum(1 for r in rows if r["ok"]), "n_429": n_429,
+                      "ok": sum(1 for r in rows if r["ok"]),
+                      "n_throttled": n_throttled,
+                      "throttled_by_status": by_status,
                       "wall_s": round(wall, 3), "qpm_observed": round(qpm, 2),
                       "latency_s": latency})
         print(f"[p0] in-flight={in_flight}: {len(rows)} probes, "
-              f"429s={n_429}, qpm~{qpm:.1f}"
+              f"throttles={n_throttled} {by_status or ''}, qpm~{qpm:.1f}"
               + (f", median={latency['median']}s" if latency else ""))
 
-    clean = [r for r in rungs if r.get("n_429") == 0 and r.get("requests")]
+    clean = [r for r in rungs
+             if r.get("n_throttled") == 0 and r.get("requests")]
     peak_clean = max((r["in_flight"] for r in clean), default=0)
     source = clean or [r for r in rungs if r.get("requests")]
     if not source:
         raise SystemExit("calibration failed: not a single probe succeeded "
                          "— check the gateway endpoint/model env")
     measured_qpm = max(r["qpm_observed"] for r in source)
-    qpm_cap = round(measured_qpm * 0.5, 3)
-    max_in_flight = max(1, peak_clean - 1) if peak_clean > 1 else 1
+    # A ladder through an unusually quiet window must not RAISE the
+    # standing cap: clamp the derivation at the EnvSmith-measured
+    # defaults (the calibration may only lower them — the governor's
+    # caps_from_calibration enforces the same invariant downstream).
+    qpm_cap = round(min(measured_qpm * 0.5, DEFAULT_QPM_CAP), 3)
+    max_in_flight = min(max(1, peak_clean - 1) if peak_clean > 1 else 1,
+                        DEFAULT_MAX_IN_FLIGHT)
+    clamped = (measured_qpm * 0.5 > DEFAULT_QPM_CAP
+               or (peak_clean - 1 if peak_clean > 1 else 1)
+               > DEFAULT_MAX_IN_FLIGHT)
     calibration = {
         "generated_by": "p0 rate ladder (llmloop-live-01)",
         "qpm_cap": qpm_cap, "max_in_flight": max_in_flight,
         "measured_qpm_sustainable": round(measured_qpm, 2),
         "peak_clean_in_flight": peak_clean,
-        "cap_policy": "qpm_cap = measured × 0.5; max_in_flight = peak − 1",
+        "cap_policy": "qpm_cap = min(measured × 0.5, default); "
+                      "max_in_flight = min(peak − 1, default) — "
+                      "calibration may only lower the standing caps",
+        "clamped_to_defaults": clamped,
         "timeboxed": timeboxed, "rungs": rungs,
         "contested": not clean,
         "doc_reference": {"qpm": doc_qpm,
@@ -590,7 +631,7 @@ def phase_p1(env: dict[str, str], caps: tuple[float, int, dict],
     print(f"[p1] units={len(units)} budget-complete={done} "
           f"attribution-chains-continuous={chains} "
           f"honest-negatives={honest_negatives} "
-          f"429s={governor.stats()['rate_limited_429']}")
+          f"throttles={governor.stats()['throttled']}")
     if unit_errors:
         summary["unit_errors"] = unit_errors
     return summary
@@ -625,7 +666,7 @@ def phase_p2a(env: dict[str, str], caps: tuple[float, int, dict],
               n_units: int = P2A_UNITS, debate_rounds: int = 1
               ) -> dict[str, Any]:
     """True concurrency: 8 independent units per K rung, one shared
-    governor — the Q2a answer (speedup curve, QPM, 429s, isolation)."""
+    governor — the Q2a answer (speedup curve, QPM, throttles, isolation)."""
     curve: list[dict[str, Any]] = []
     contamination: list[str] = []
     unit_errors: list[dict[str, str]] = []
@@ -665,18 +706,20 @@ def phase_p2a(env: dict[str, str], caps: tuple[float, int, dict],
             errs = check_unit_isolation(unit_dir, family)
             if errs:
                 contamination.extend(f"k{k}/{family}: {e}" for e in errs)
-        requests = stats["successes"] + stats["rate_limited_429"]
+        requests = stats["successes"] + stats["throttled"]
         row = {"k": k, "wall_s": round(wall, 3),
                "requests": requests,
                "qpm_observed": round(requests / (wall / 60.0), 2)
                if wall > 0 else None,
-               "n_429": stats["rate_limited_429"],
+               "n_throttled": stats["throttled"],
+               "throttled_by_status": stats["throttled_by_status"],
                "breaker_trips": stats["breaker_trips"],
                "aborted": stats["aborted"],
                "units_done": len(results)}
         curve.append(row)
         print(f"[p2a] K={k}: wall={row['wall_s']}s qpm~{row['qpm_observed']} "
-              f"429s={row['n_429']} breaker_trips={row['breaker_trips']}")
+              f"throttles={row['n_throttled']} "
+              f"breaker_trips={row['breaker_trips']}")
         if stats["aborted"]:
             aborted = True
             print("[p2a] graceful abort — stopping the ladder, "
@@ -902,7 +945,8 @@ def main(argv: list[str] | None = None) -> int:
 
     state: dict[str, Any] = {"phases": selected, "caps": {
         "qpm_cap": caps[0], "max_in_flight": caps[1],
-        "provenance": caps[2]}, "calibration": calibration,
+        "provenance": caps[2], "defaults_source": DEFAULT_CAPS_SOURCE},
+        "calibration": calibration,
         "doc_reference": doc_reference, "timings": {}}
     exit_code = 0
     if "p1" in selected or "p2a" in selected or "p2b" in selected:

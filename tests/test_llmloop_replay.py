@@ -210,13 +210,27 @@ class OfflineGates(unittest.TestCase):
                 os.environ[k] = v
         self.tmp.cleanup()
 
-    def test_live_phase_without_env_is_a_systemexit(self):
+    def test_live_phase_without_required_env_is_a_systemexit(self):
         with self.assertRaises(SystemExit):
             runner.require_env()
-        for k in self.ENV_NAMES:
-            os.environ[k] = f"test-{k.lower()}"
+        # The keyless gateway needs no credential: only base URL and
+        # model are required, and the API key stays optional (env-only
+        # when present).
+        os.environ["QSA_LLM_BASE_URL"] = "http://127.0.0.1:8787/v1"
+        os.environ["QSA_LLM_MODEL"] = "gateway-model"
         env = runner.require_env()
-        self.assertEqual(env["QSA_LLM_MODEL"], "test-qsa_llm_model")
+        self.assertEqual(env["QSA_LLM_MODEL"], "gateway-model")
+        self.assertEqual(env["QSA_LLM_API_KEY"], "")
+        with self.assertRaises(SystemExit):
+            os.environ.pop("QSA_LLM_MODEL")
+            runner.require_env()
+
+    def test_optional_key_travels_via_env_only(self):
+        os.environ["QSA_LLM_BASE_URL"] = "http://127.0.0.1:8787/v1"
+        os.environ["QSA_LLM_MODEL"] = "gateway-model"
+        os.environ["QSA_LLM_API_KEY"] = "sk-whatever"
+        env = runner.require_env()
+        self.assertEqual(env["QSA_LLM_API_KEY"], "sk-whatever")
 
     def test_p2b_without_transcripts_is_a_systemexit(self):
         with self.assertRaises(SystemExit):

@@ -5,15 +5,22 @@ sleeper that advances that clock, so the whole AIMD/breaker incident
 timeline replays without a single real sleep:
 
 * token bucket — calibrated burst, then rate-bound refills;
-* AIMD — success steps +1 (bounded by the cap), 429 halves (floor 1);
+* AIMD — success steps +1 (bounded by the cap), a throttle halves (floor 1);
+* throttle face — 429 and the gateway faces 502/503/504 get EQUAL WEIGHT:
+  the gateway absorbs upstream 429/1302 into cooldown and failover, so the
+  statuses a client actually sees all drive the same AIMD/breaker loop,
+  with the HTTP status recorded verbatim;
 * Retry-After — the server window is authoritative (never shortened by
   the local backoff cap); without a header, exponential backoff capped
   locally; the header parser handles seconds, HTTP-date and garbage;
 * circuit breaker — a rolling 5-min window over a minimum sample with
-  >20% 429s, or a consecutive-429 streak, trips to 1 in-flight; a trip
-  while already hot raises the graceful-abort signal via acquire_slot;
+  >20% throttles, or a consecutive-throttle streak, trips to 1 in-flight;
+  a trip while already hot raises the graceful-abort signal via
+  acquire_slot;
 * calibration override — cli > calibration JSON > defaults, with
-  provenance, and invalid values falling back instead of poisoning.
+  provenance; a calibration value may only LOWER a cap (min-clamped,
+  provenance ``calibration-capped``), an explicit CLI value is honored
+  verbatim, and invalid values fall back instead of poisoning.
 """
 import unittest
 from datetime import datetime, timezone
@@ -24,6 +31,7 @@ from qsa.rategovernor import (
     DEFAULT_MAX_IN_FLIGHT,
     DEFAULT_QPM_CAP,
     POLL_INTERVAL_S,
+    THROTTLE_STATUS_CODES,
     CircuitOpen,
     RateGovernor,
     caps_from_calibration,
@@ -110,13 +118,43 @@ class TestAIMD(unittest.TestCase):
         self.assertEqual(gov.in_flight_cap, 4)
         self.assertEqual(gov.stats()["successes"], 6)
 
-    def test_429_halves_with_floor_one(self):
+    def test_throttle_halves_with_floor_one(self):
         gov = governor(FakeClock(), max_in_flight=8, breaker_enabled=False)
         for expected in (4, 2, 1, 1):
             gov.record_rate_limited(now=1.0)
             self.assertEqual(gov.in_flight_cap, expected)
 
-    def test_success_resets_the_429_streak(self):
+    def test_gateway_faces_get_equal_weight_as_429(self):
+        """502/503/504 drive the exact same AIMD halving the 429 does —
+        the gateway absorbs upstream 429/1302 into cooldown and
+        failover, so these are the congestion signals a client sees."""
+        for status in THROTTLE_STATUS_CODES:
+            gov = governor(FakeClock(), max_in_flight=8,
+                           breaker_enabled=False)
+            gov.record_rate_limited(now=1.0, status=status)
+            self.assertEqual(gov.in_flight_cap, 4)      # halved, like 429
+            stats = gov.stats()
+            self.assertEqual(stats["throttled"], 1)
+            self.assertEqual(stats["throttled_by_status"], {str(status): 1})
+            self.assertEqual(stats["throttle_log"][0]["status"], status)
+
+    def test_mixed_face_statuses_are_counted_verbatim(self):
+        gov = governor(FakeClock(), max_in_flight=8, breaker_enabled=False)
+        for status in (503, 429, 502, 504, 503):
+            gov.record_rate_limited(now=1.0, status=status)
+        stats = gov.stats()
+        self.assertEqual(stats["throttled"], 5)
+        self.assertEqual(stats["throttled_by_status"],
+                         {"429": 1, "502": 1, "503": 2, "504": 1})
+
+    def test_throttle_log_is_bounded(self):
+        from qsa.rategovernor import THROTTLE_LOG_MAX
+        gov = governor(FakeClock(), breaker_enabled=False)
+        for i in range(THROTTLE_LOG_MAX + 40):
+            gov.record_rate_limited(now=1.0)
+        self.assertEqual(len(gov.stats()["throttle_log"]), THROTTLE_LOG_MAX)
+
+    def test_success_resets_the_throttle_streak(self):
         # breaker_min_events lifted above this timeline's length so the
         # STREAK rule is isolated from the (correctly aggressive)
         # rolling-window rule, which owns its own test below.
@@ -127,7 +165,7 @@ class TestAIMD(unittest.TestCase):
         gov.record_rate_limited(now=4.0)
         gov.record_rate_limited(now=5.0)
         self.assertFalse(gov.breaker_open)     # streak broken at 2 < 3
-        self.assertEqual(gov.stats()["consecutive_429"], 2)
+        self.assertEqual(gov.stats()["consecutive_throttles"], 2)
 
 
 class TestRetryAfter(unittest.TestCase):
@@ -174,6 +212,18 @@ class TestCircuitBreaker(unittest.TestCase):
         self.assertEqual(gov.stats()["breaker_trips"], 1)
         self.assertEqual(gov.breaker_events[0]["trigger"], "window_rate")
 
+    def test_gateway_face_streak_trips_the_breaker(self):
+        """A 503 streak (gateway batch-overload face) trips exactly like
+        a 429 streak — equal weight across the throttle faces."""
+        for status in (502, 503, 504):
+            gov = governor(FakeClock(), max_in_flight=4)
+            for i in range(3):
+                gov.record_rate_limited(now=float(i), status=status)
+            self.assertTrue(gov.breaker_open)
+            self.assertEqual(gov.breaker_events[0]["trigger"],
+                             "throttle_streak")
+            self.assertEqual(gov.breaker_events[0]["consecutive_throttles"], 3)
+
     def test_small_sample_alone_does_not_trip(self):
         gov = governor(FakeClock(), max_in_flight=4, consecutive_429_limit=99)
         for i in range(4):
@@ -187,7 +237,7 @@ class TestCircuitBreaker(unittest.TestCase):
         for i in range(3):
             gov.record_rate_limited(now=float(i))
         self.assertTrue(gov.breaker_open)
-        self.assertEqual(gov.breaker_events[0]["trigger"], "429_streak")
+        self.assertEqual(gov.breaker_events[0]["trigger"], "throttle_streak")
 
     def test_success_rearms_after_one_trip(self):
         gov = governor(FakeClock(), max_in_flight=4)
@@ -307,10 +357,30 @@ class TestValidationAndCaps(unittest.TestCase):
         qpm, _, _ = caps_from_calibration({"qpm_cap": "not-a-number"})
         self.assertEqual(qpm, DEFAULT_QPM_CAP)
 
+    def test_calibration_cannot_raise_a_cap(self):
+        """The min-clamp: a ladder through an unusually quiet window
+        must not lift the standing cap above the EnvSmith-measured
+        default — the calibration may only LOWER it, and the
+        provenance says so."""
+        qpm, mif, prov = caps_from_calibration(
+            {"qpm_cap": 999, "max_in_flight": 64})
+        self.assertEqual((qpm, mif),
+                         (DEFAULT_QPM_CAP, DEFAULT_MAX_IN_FLIGHT))
+        self.assertEqual(prov, {"qpm_cap": "calibration-capped",
+                                "max_in_flight": "calibration-capped"})
+
+    def test_cli_beats_the_clamp(self):
+        """An explicit CLI value is a human decision: honored verbatim
+        even above the default."""
+        qpm, mif, prov = caps_from_calibration(
+            {"qpm_cap": 10}, qpm_cap=120.0, max_in_flight=16)
+        self.assertEqual((qpm, mif), (120.0, 16))
+        self.assertEqual(prov, {"qpm_cap": "cli", "max_in_flight": "cli"})
+
     def test_partial_calibration_keeps_valid_key(self):
         _, mif, prov = caps_from_calibration({"qpm_cap": None,
-                                              "max_in_flight": 5})
-        self.assertEqual(mif, 5)
+                                              "max_in_flight": 3})
+        self.assertEqual(mif, 3)
         self.assertEqual(prov["max_in_flight"], "calibration")
         self.assertEqual(prov["qpm_cap"], "default")
 

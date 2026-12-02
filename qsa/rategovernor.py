@@ -36,10 +36,32 @@ from email.utils import parsedate_to_datetime
 from threading import Condition
 from typing import Any, Callable, Mapping
 
-# Conservative placeholder caps (spec §2): good until the P0 calibration
-# ladder replaces them with measured numbers ×0.5 / peak−1.
-DEFAULT_QPM_CAP = 30.0
+# Conservative default caps (LLM-LOOP-LIVE-01 §2), set from the
+# EnvSmith gateway ledger of 2026-12-02: the shared gateway's per-source
+# budget is 50 req/60s with a 40/min soft-overflow band, halved by the
+# spec's ×0.5 rule → QPM_cap=20; the upstream 1302 face trips on
+# 22+ concurrent in-flight streams, so max_in_flight=4 stays far below
+# the trigger band (the P0 probe LADDER may still climb to 8 — the cap
+# application takes min(calibration, default) unless explicitly forced
+# via CLI). Provider-official QPM/concurrency numbers are UNPUBLISHED —
+# these defaults are measured, not documented.
+DEFAULT_QPM_CAP = 20.0
 DEFAULT_MAX_IN_FLIGHT = 4
+
+#: where the default caps come from (goes into run manifests)
+DEFAULT_CAPS_SOURCE = ("env-smith-default-20261202: gateway measurement "
+                       "(50 rpm / 40-min-soft per source, x0.5 = 20 QPM; "
+                       "in-flight 4 of 20-source soft-16 band); provider "
+                       "official limits unpublished")
+
+#: HTTP statuses that count as throttle signals with equal weight: the
+#: gateway absorbs upstream 429/1302 into cooldown+failover, so the
+#: client sees 503 (batch-overload, instant), 502 (all providers
+#: failed) and 504 (wall-clock) instead — each carries Retry-After.
+THROTTLE_STATUS_CODES = (429, 502, 503, 504)
+
+#: throttle-incident timeline bound (artifacts must stay finite)
+THROTTLE_LOG_MAX = 1000
 
 # Circuit breaker (spec §2: any 5-min window with >20% 429s, or 3
 # consecutive 429s, must trip the breaker).
@@ -103,25 +125,35 @@ def caps_from_calibration(
     """Resolve the rate caps with recorded provenance.
 
     Precedence: explicit argument (CLI) > calibration JSON > defaults.
-    Invalid values fall back exactly like missing ones — a broken or
-    zeroed calibration file must never silently produce a cap the
-    governor cannot honor. Returns ``(qpm_cap, max_in_flight,
-    provenance)`` where provenance maps each cap name to
-    ``"cli" | "calibration" | "default"``.
+    A calibration value is capped at the default (take the MIN) — a
+    ladder run through an unusually quiet period must not raise the
+    standing cap above the measured-safe default; an explicit CLI value
+    is a human decision and is honored verbatim. Invalid values fall
+    back exactly like missing ones — a broken or zeroed calibration
+    file must never silently produce a cap the governor cannot honor.
+
+    Returns ``(qpm_cap, max_in_flight, provenance)`` where provenance
+    maps each cap name to ``"cli" | "calibration" |
+    "calibration-capped" | "default"``.
     """
     provenance: dict[str, str] = {}
 
     def pick(name: str, override: Any, raw: Any, default: Any,
              cast: Callable[[Any], Any], lo: float) -> tuple[Any, str]:
-        for source, candidate in (("cli", override), ("calibration", raw)):
-            try:
-                value = cast(candidate)
-            except (TypeError, ValueError):
-                continue
-            if value is None or not value == value:   # NaN guard
-                continue
-            if value >= lo:
-                return value, source
+        try:
+            value = cast(override)
+            if value is not None and value == value and value >= lo:
+                return value, "cli"            # explicit: honored verbatim
+        except (TypeError, ValueError):
+            pass
+        try:
+            value = cast(raw)
+            if value is not None and value == value and value >= lo:
+                if value > default:            # calibration may only lower
+                    return default, "calibration-capped"
+                return value, "calibration"
+        except (TypeError, ValueError):
+            pass
         return default, "default"
 
     qpm, provenance["qpm_cap"] = pick(
@@ -173,7 +205,11 @@ class RateGovernor:
         self._active = 0
         self.retry_after_until = 0.0
         self._events: deque[tuple[float, bool]] = deque()
-        self._consecutive_429 = 0
+        # incident timeline: every throttle signal, with the HTTP status
+        # verbatim (429/502/503/504 — the gateway's real congestion face)
+        self._throttle_log: deque[dict[str, Any]] = deque(
+            maxlen=THROTTLE_LOG_MAX)
+        self._consecutive_throttles = 0
         self.breaker_open = False
         self.aborted = False
         self.breaker_events: list[dict[str, Any]] = []
@@ -183,7 +219,7 @@ class RateGovernor:
         self.consecutive_429_limit = int(consecutive_429_limit)
         self.breaker_enabled = bool(breaker_enabled)
         self._successes = 0
-        self._rate_limited = 0
+        self._throttled = 0
         self._errors = 0
         self._cond = Condition()
 
@@ -226,7 +262,7 @@ class RateGovernor:
         now = self._clock() if now is None else now
         with self._cond:
             self._successes += 1
-            self._consecutive_429 = 0
+            self._consecutive_throttles = 0
             self._events.append((now, False))
             self._purge(now)
             self.in_flight_cap = min(self.max_in_flight,
@@ -235,24 +271,38 @@ class RateGovernor:
                 self.breaker_open = False   # re-armed: one strike used
 
     def record_rate_limited(self, retry_after_s: float | None = None,
-                            now: float | None = None) -> None:
-        """AIMD halve + backoff on a 429; feeds the breaker accounting.
+                            now: float | None = None,
+                            status: int | None = None) -> None:
+        """AIMD halve + backoff on a throttle signal; feeds the breaker
+        accounting.
+
+        Every status in :data:`THROTTLE_STATUS_CODES` (429 and the
+        gateway faces 502/503/504) comes through here with EQUAL
+        WEIGHT — the gateway absorbs upstream 429/1302 into cooldown
+        and failover, so 502/503/504 are the congestion signals a
+        client actually sees, each carrying Retry-After.
 
         Backoff policy: the server's ``Retry-After`` is authoritative —
         the governor waits at least that long (never capped). Without a
         header it backs off exponentially from :data:`BACKOFF_BASE_S`,
-        capped at :data:`BACKOFF_CAP_S`.
+        capped at :data:`BACKOFF_CAP_S`. The incident timeline keeps
+        the HTTP status VERBATIM.
         """
         now = self._clock() if now is None else now
         with self._cond:
-            self._rate_limited += 1
-            self._consecutive_429 += 1
+            self._throttled += 1
+            self._consecutive_throttles += 1
             self._events.append((now, True))
             self._purge(now)
+            self._throttle_log.append({
+                "now": now, "status": status,
+                "retry_after_s": retry_after_s,
+                "in_flight_cap": self.in_flight_cap})
             self.in_flight_cap = max(1, self.in_flight_cap // 2)
             # 1,2,4,8,16,32, then the local cap (64 → 60): exponent is
             # ceiling-capped at MAX_BACKOFF_EXPONENT
-            exponent = min(self._consecutive_429 - 1, MAX_BACKOFF_EXPONENT)
+            exponent = min(self._consecutive_throttles - 1,
+                           MAX_BACKOFF_EXPONENT)
             self_backoff = min(BACKOFF_BASE_S * (2.0 ** exponent),
                                BACKOFF_CAP_S)
             server = None
@@ -266,8 +316,9 @@ class RateGovernor:
                 self._evaluate_breaker(now)
 
     def record_error(self, now: float | None = None) -> None:
-        """A non-429 transport failure: counted, no AIMD penalty (only
-        success and 429 drive the concurrency loop), no breaker effect."""
+        """A transport failure OUTSIDE the throttle face (e.g. HTTP 500,
+        DNS, timeout): counted, no AIMD penalty (only successes and
+        throttle signals drive the concurrency loop), no breaker effect."""
         now = self._clock() if now is None else now
         with self._cond:
             self._errors += 1
@@ -281,16 +332,18 @@ class RateGovernor:
             self._events.popleft()
 
     def _evaluate_breaker(self, now: float) -> None:
-        """Trip policy (lock held): hot window or a 429 streak.
+        """Trip policy (lock held): hot window or a throttle streak.
 
         First trip → concurrency 1, breaker hot. A trip while hot →
         the graceful-abort flag goes up (the run's callers stop).
         """
         hot_window = False
         if len(self._events) >= self.breaker_min_events:
-            n_429 = sum(1 for _, is_429 in self._events if is_429)
-            hot_window = (n_429 / len(self._events)) > self.breaker_429_rate
-        streak = self._consecutive_429 >= self.consecutive_429_limit
+            n_throttled = sum(1 for _, is_throttle in self._events
+                              if is_throttle)
+            hot_window = (n_throttled / len(self._events)) \
+                > self.breaker_429_rate
+        streak = self._consecutive_throttles >= self.consecutive_429_limit
         if not (hot_window or streak):
             return
         repeat = self.breaker_open
@@ -298,11 +351,12 @@ class RateGovernor:
         self.breaker_open = True
         self.breaker_events.append({
             "now": now, "trip": len(self.breaker_events) + 1,
-            "trigger": "429_streak" if streak and not hot_window
+            "trigger": "throttle_streak" if streak and not hot_window
             else "window_rate",
             "window_events": len(self._events),
-            "window_429": sum(1 for _, is_429 in self._events if is_429),
-            "consecutive_429": self._consecutive_429,
+            "window_throttled": sum(1 for _, is_throttle in self._events
+                                    if is_throttle),
+            "consecutive_throttles": self._consecutive_throttles,
             "abort": repeat})
         if repeat:
             self.aborted = True
@@ -335,10 +389,14 @@ class RateGovernor:
 
     # ------------------------------------------------------ introspection
     def stats(self) -> dict[str, Any]:
-        """Snapshot for run manifests and 429 logs (no key material)."""
+        """Snapshot for run manifests and throttle logs (no key material)."""
         with self._cond:
             now = self._clock()
             self._refill(now)
+            by_status: dict[str, int] = {}
+            for entry in self._throttle_log:
+                key = str(entry["status"])
+                by_status[key] = by_status.get(key, 0) + 1
             return {
                 "qpm_cap": self.qpm_cap,
                 "max_in_flight": self.max_in_flight,
@@ -346,12 +404,14 @@ class RateGovernor:
                 "active": self._active,
                 "tokens": round(self._tokens, 6),
                 "successes": self._successes,
-                "rate_limited_429": self._rate_limited,
+                "throttled": self._throttled,
+                "throttled_by_status": by_status,
                 "transport_errors": self._errors,
-                "consecutive_429": self._consecutive_429,
+                "consecutive_throttles": self._consecutive_throttles,
                 "breaker_open": self.breaker_open,
                 "breaker_trips": len(self.breaker_events),
                 "breaker_events": [dict(e) for e in self.breaker_events],
                 "aborted": self.aborted,
                 "retry_after_until": self.retry_after_until,
+                "throttle_log": [dict(e) for e in self._throttle_log],
             }
