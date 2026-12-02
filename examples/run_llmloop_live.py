@@ -535,7 +535,9 @@ def _audit_attribution_chain(res: dict[str, Any], entries: list[dict[str, Any]]
 def _unit_metrics(family: str, res: dict[str, Any], llm: Any,
                   run_log_path: Path, wall: float, work: Path,
                   budget: int, debate_rounds: int) -> dict[str, Any]:
-    entries = load_transcript(run_log_path)
+    entries = [json.loads(line) for line in
+               run_log_path.read_text(encoding="utf-8").splitlines()
+               if line.strip()]
     iterations = res["iterations"]
     merged = [r for r in iterations if r.get("merged")]
     verdicts = Counter(r["verdict"] for r in merged)
