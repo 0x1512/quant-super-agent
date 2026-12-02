@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
 
+# defense in depth: the default token is already read-only for this repo
+# (post-2023 default), but say it out loud — no workflow here needs write.
+permissions:
+  contents: read
+
 jobs:
   storefront:
     # 5th correction: the README is a stable storefront — lint + SSOT +
@@ -11,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: public-repo hygiene gate (no internal artifacts/paths/identities)
@@ -49,8 +54,8 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: gate, forge and determinism tests (stdlib unittest, no deps)
