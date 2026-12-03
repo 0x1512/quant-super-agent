@@ -1,0 +1,44 @@
+{
+  "builder": "scripts/build_viewcheck_fixture.py (synthetic, offline)",
+  "calendar": "business days (weekends skipped; synthetic convention, exchange holidays not modeled)",
+  "disclosure_breakpoint": {
+    "criterion": "the series' last date IS the disclosure-segment end (builder criterion a); pre/post-break incomparability is a declared convention gap",
+    "northbound_daily": "20240531"
+  },
+  "files": {
+    "index_daily.csv": {
+      "columns": [
+        "date",
+        "close",
+        "volume"
+      ],
+      "end": "20260930",
+      "rows": 1370,
+      "sha256": "f8ea399153ced2ae78322bb67e89161744b40e122c97e21bcaa829fc9806d111",
+      "start": "20210701",
+      "units": {
+        "close": "index points (synthetic seeded series)",
+        "volume": "lots (synthetic seeded series)"
+      }
+    },
+    "northbound_daily.csv": {
+      "columns": [
+        "date",
+        "north_money"
+      ],
+      "end": "20240531",
+      "rows": 762,
+      "sha256": "ea009b83adb3db001c8a23890fe5b56860a129496595b38a8b6e379063ebed66",
+      "start": "20210701",
+      "units": {
+        "north_money": "million CNY (synthetic seeded series)"
+      }
+    }
+  },
+  "mode": "synthetic",
+  "seed": 20261203,
+  "symbol_pin": {
+    "index": "000001.SH",
+    "note": "synthetic seeded proxy series; the cards pin the symbol in their convention blocks"
+  }
+}

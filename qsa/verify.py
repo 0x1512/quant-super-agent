@@ -305,84 +305,160 @@ def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
                             f"{tsb.get(section)} != recomputed "
                             f"{ts_re[section]}{detail}{note}")
 
+    # Scenario B CROSS: the whitelisted cross-sectional paths. R2 factor-spec
+    # cards travel no code at all — their signal is rebuilt from the pinned
+    # meta/extra panel per the registered spec (a meta swap breaks the
+    # snapshot hash first, FIB-24/27). Conditioned / target cards carry
+    # sandbox code whose signal is re-scored under the card face's
+    # registered semantics (ruling #4: subsample coverage/min_observations;
+    # R3: the registered intraday target, never a silent close-to-close
+    # downgrade). Every section of E.cross_block recomputes; a mismatch is
+    # a phantom segment, a rescaled summary, or a verdict under semantics
+    # the card never registered.
+    routed_cross = isinstance(e, dict) and isinstance(e.get("cross_block"),
+                                                      dict)
+    cspec = None
+    cb_re = None
+    if routed_cross:
+        cb = e["cross_block"]
+        try:
+            cspec = viewcheck.parse_cross_spec(h)
+        except viewcheck.ViewcheckError as exc:
+            errs.append(f"H.card face does not parse for the cross "
+                        f"evaluator: {exc}")
+        if cspec is not None:
+            if e.get("engine") != viewcheck.CROSS_EVAL_ID:
+                errs.append(f"E.engine {e.get('engine')!r} != cross "
+                            f"evaluator {viewcheck.CROSS_EVAL_ID!r} "
+                            f"(version pin)")
+            if cspec["factor_spec"] is not None:
+                # R2 spec path: the signal is a pure function of the pinned
+                # snapshot + the registered spec — no code to trust.
+                try:
+                    cb_re = viewcheck.recompute_spec_card(snapshot_dir, h)
+                except (viewcheck.ViewcheckError, ValueError) as exc:
+                    errs.append(f"E.cross_block does not recompute: {exc}")
+            elif not e.get("factor_code"):
+                errs.append("E.cross_block (conditioned/target route) "
+                            "carries no factor_code — the signal cannot "
+                            "recompute")
+            else:
+                try:
+                    full_frame = engine.load_frame(snapshot_dir)
+                    signal_re = run_factor(
+                        e["factor_code"], full_frame.closes,
+                        full_frame.tickers, full_frame.dates,
+                        full_frame.volumes, full_frame.opens)
+                    cb_re = viewcheck.recompute_cross(snapshot_dir, h,
+                                                      signal_re)
+                except (SandboxError, viewcheck.ViewcheckError,
+                        ValueError) as exc:
+                    errs.append(f"E.cross_block does not recompute: {exc}")
+        if cb_re is not None:
+            if cb.get("summary") != e.get("metrics"):
+                errs.append("E.metrics != E.cross_block.summary — the card "
+                            "tells two stories about the same evaluation")
+            if cspec is not None and cspec["factor_spec"] is not None:
+                sections = ("summary", "verdict", "spec", "signal_segments")
+            else:
+                sections = ("summary", "verdict", "ic_segments",
+                            "conditioning", "target")
+            for section in sections:
+                if cb.get(section) != cb_re.get(section):
+                    detail = ""
+                    if section in ("signal_segments", "ic_segments",
+                                   "conditioning", "target"):
+                        detail = _first_block_diff(cb.get(section),
+                                                   cb_re.get(section))
+                    errs.append(
+                        f"E.cross_block.{section}: card says "
+                        f"{cb.get(section)} != recomputed "
+                        f"{cb_re.get(section)}{detail} — phantom segment / "
+                        f"rescaled metric / verdict under unregistered "
+                        f"semantics")
+
     # recomputation (FIB 2 phantom-metric / 9 unit-mismatch): if the card
-    # carries its factor code, every metric must be reproducible from it
+    # carries its factor code, every metric must be reproducible from it —
+    # except on a routed cross card, where the code's signal is re-scored
+    # under the registered cross semantics in the branch above (the engine's
+    # unconditioned close-to-close harness would be the wrong semantics)
     if isinstance(e, dict) and e.get("factor_code"):
-        if e.get("engine") != engine.EVAL_ID:
-            errs.append(f"E.engine {e.get('engine')!r} != evaluation harness "
-                        f"{engine.EVAL_ID!r} (version pin)")
         claimed_sha = e.get("factor_code_sha256", "")
         actual_sha = sha256_bytes(e["factor_code"].encode("utf-8"))
         if claimed_sha != actual_sha:
             errs.append("E.factor_code_sha256 does not match the attached code")
-        else:
-            try:
-                # the signal is a function of the snapshot (truncated-view
-                # sandbox: values at t depend only on closes <= t); windows
-                # select which dates to score, warmup uses pre-window data
-                full_frame = engine.load_frame(snapshot_dir)
-                signal = run_factor(e["factor_code"], full_frame.closes,
-                                    full_frame.tickers, full_frame.dates,
-                                    full_frame.volumes, full_frame.opens)
-                frame = engine.load_frame(snapshot_dir, e.get("window"))
-                recomputed = engine.evaluate_signal(frame, signal)
-            except (SandboxError, ValueError) as exc:
-                errs.append(f"factor_code does not recompute: {exc}")
+        elif not routed_cross:
+            if e.get("engine") != engine.EVAL_ID:
+                errs.append(f"E.engine {e.get('engine')!r} != evaluation harness "
+                            f"{engine.EVAL_ID!r} (version pin)")
             else:
-                claimed = e.get("metrics", {})
-                if set(claimed) != set(recomputed):
-                    errs.append(
-                        f"E.metrics keys {sorted(claimed)} != recomputed keys "
-                        f"{sorted(recomputed)} — metrics must be exactly what "
-                        f"the harness produces")
-                for key in sorted(set(claimed) & set(recomputed)):
-                    if claimed[key] != recomputed[key]:
+                try:
+                    # the signal is a function of the snapshot (truncated-view
+                    # sandbox: values at t depend only on closes <= t); windows
+                    # select which dates to score, warmup uses pre-window data
+                    full_frame = engine.load_frame(snapshot_dir)
+                    signal = run_factor(e["factor_code"], full_frame.closes,
+                                        full_frame.tickers, full_frame.dates,
+                                        full_frame.volumes, full_frame.opens)
+                    frame = engine.load_frame(snapshot_dir, e.get("window"))
+                    recomputed = engine.evaluate_signal(frame, signal)
+                except (SandboxError, ValueError) as exc:
+                    errs.append(f"factor_code does not recompute: {exc}")
+                else:
+                    claimed = e.get("metrics", {})
+                    if set(claimed) != set(recomputed):
                         errs.append(
-                            f"E.metrics.{key}: card says {claimed[key]}, "
-                            f"recomputation from factor_code says "
-                            f"{recomputed[key]} (phantom or rescaled metric)")
+                            f"E.metrics keys {sorted(claimed)} != recomputed keys "
+                            f"{sorted(recomputed)} — metrics must be exactly what "
+                            f"the harness produces")
+                    for key in sorted(set(claimed) & set(recomputed)):
+                        if claimed[key] != recomputed[key]:
+                            errs.append(
+                                f"E.metrics.{key}: card says {claimed[key]}, "
+                                f"recomputation from factor_code says "
+                                f"{recomputed[key]} (phantom or rescaled metric)")
 
-                # v1.0 Scenario A: the report-convention monthly block.
-                # Whitelisted evaluator only — no code travels on the card;
-                # every monthly number AND the pre-registered verdict are
-                # recomputed from factor_code + pinned snapshot (incl. meta).
-                rb = e.get("replication_block")
-                if rb is not None and not isinstance(rb, dict):
-                    errs.append("E.replication_block must be an object")
-                elif isinstance(rb, dict):
-                    try:
-                        meta = replication.load_monthly_meta(snapshot_dir)
-                        rb_re = replication.recompute_replication_block(
-                            frame.closes, frame.dates, signal, meta)
-                    except (ValueError, AssertionError) as exc:
-                        errs.append(f"E.replication_block does not recompute: "
-                                    f"{exc}")
-                    else:
-                        for section in ("ic_variants", "groups", "rules"):
-                            if rb.get(section) != rb_re[section]:
-                                errs.append(
-                                    f"E.replication_block.{section}: card "
-                                    f"says {rb.get(section)} != recomputed "
-                                    f"{rb_re[section]} — phantom or rescaled "
-                                    f"monthly metric / verdict")
-                oos_blk = e.get("oos") if isinstance(e.get("oos"), dict) else None
-                if oos_blk and oos_blk.get("window"):
-                    try:
-                        oos_frame = engine.load_frame(snapshot_dir,
-                                                      oos_blk["window"])
-                        oos_recomputed = engine.evaluate_signal(oos_frame,
-                                                                signal)
-                    except (SandboxError, ValueError) as exc:
-                        errs.append(f"E.oos does not recompute: {exc}")
-                    else:
-                        for key, val in sorted((oos_blk.get("metrics") or {}).items()):
-                            if key not in oos_recomputed:
-                                errs.append(f"E.oos.metrics.{key}: not a harness "
-                                            f"metric")
-                            elif val != oos_recomputed[key]:
-                                errs.append(
-                                    f"E.oos.metrics.{key}: card says {val}, "
-                                    f"recomputation says {oos_recomputed[key]}")
+                    # v1.0 Scenario A: the report-convention monthly block.
+                    # Whitelisted evaluator only — no code travels on the card;
+                    # every monthly number AND the pre-registered verdict are
+                    # recomputed from factor_code + pinned snapshot (incl. meta).
+                    rb = e.get("replication_block")
+                    if rb is not None and not isinstance(rb, dict):
+                        errs.append("E.replication_block must be an object")
+                    elif isinstance(rb, dict):
+                        try:
+                            meta = replication.load_monthly_meta(snapshot_dir)
+                            rb_re = replication.recompute_replication_block(
+                                frame.closes, frame.dates, signal, meta)
+                        except (ValueError, AssertionError) as exc:
+                            errs.append(f"E.replication_block does not recompute: "
+                                        f"{exc}")
+                        else:
+                            for section in ("ic_variants", "groups", "rules"):
+                                if rb.get(section) != rb_re[section]:
+                                    errs.append(
+                                        f"E.replication_block.{section}: card "
+                                        f"says {rb.get(section)} != recomputed "
+                                        f"{rb_re[section]} — phantom or rescaled "
+                                        f"monthly metric / verdict")
+                    oos_blk = e.get("oos") if isinstance(e.get("oos"), dict) else None
+                    if oos_blk and oos_blk.get("window"):
+                        try:
+                            oos_frame = engine.load_frame(snapshot_dir,
+                                                          oos_blk["window"])
+                            oos_recomputed = engine.evaluate_signal(oos_frame,
+                                                                    signal)
+                        except (SandboxError, ValueError) as exc:
+                            errs.append(f"E.oos does not recompute: {exc}")
+                        else:
+                            for key, val in sorted((oos_blk.get("metrics") or {}).items()):
+                                if key not in oos_recomputed:
+                                    errs.append(f"E.oos.metrics.{key}: not a harness "
+                                                f"metric")
+                                elif val != oos_recomputed[key]:
+                                    errs.append(
+                                        f"E.oos.metrics.{key}: card says {val}, "
+                                        f"recomputation says {oos_recomputed[key]}")
     return (not errs), errs
 
 

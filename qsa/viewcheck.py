@@ -49,15 +49,22 @@ gap shows up in ``coverage``, never in a silent zero).
 """
 from __future__ import annotations
 
+import math
 import re
+from datetime import date
 from pathlib import Path
 from statistics import StatisticsError, correlation, fmean, pstdev
 from typing import Any
 
-from . import admission
-from .snapshot import fingerprint
+from . import admission, engine, replication
+from .snapshot import canonical_json, fingerprint, sha256_bytes
 
 EVAL_ID = "qsa-viewcheck-eval-1.0.0"
+
+#: the whitelisted evaluator for the CROSS-side spec paths (R2 factor spec,
+#: R3 target spec, conditioned subsample). The series-plane evaluator keeps
+#: :data:`EVAL_ID`; each E card pins exactly one evaluator id.
+CROSS_EVAL_ID = "qsa-viewcheck-cross-eval-1.0.0"
 
 #: dual-implementation agreement tolerance for a block correlation
 BLOCK_CORR_TOL = 1e-12
@@ -499,8 +506,453 @@ def render_b9_markdown(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["EVAL_ID", "ViewcheckError", "parse_spec", "load_series",
+# ---------------------------------------------------------------------------
+# CROSS-side whitelist paths (R2 factor spec / R3 target spec / ruling-#4
+# conditioned subsample). The frozen card face carries the semantics as
+# structured lines; this module is the only implementation, the gate
+# recomputes from the pinned snapshot, and nothing else is trusted.
+# ---------------------------------------------------------------------------
+
+#: dual-implementation agreement tolerance for a daily rank IC
+CROSS_IC_TOL = 1e-12
+
+#: a scored day needs at least this many complete pairs (the engine's rule)
+MIN_CROSS_NAMES = 5
+
+_CONDITION_TOM_RE = re.compile(
+    r"is_last_k_trading_days_of_month\(k=(\d+)\)")
+_CONDITION_WEEKDAY_RE = re.compile(r"weekday==([A-Za-z]{3})")
+_TARGET_INTRADAY_RE = re.compile(
+    r"^\s*target\s*=\s*close_i\s*/\s*open_i\s*-\s*1\s*(?:#.*)?$", re.M)
+_SPEC_CAP_RE = re.compile(
+    r"^\s*factor_i\s*=\s*ln\(cap_proxy_month\(i\)\)\s*#\s*(.*)$", re.M)
+_SPEC_EXT_BREAKOUT_RE = re.compile(
+    r"breakout_i\s*=\s*close_i\s*>\s*rolling_max\(high_i\s*,\s*"
+    r"lookback=(\d+)\)")
+_SPEC_EXT_SURGE_RE = re.compile(
+    r"vol_surge_i\s*=\s*volume_i\s*>=\s*2\s*\*\s*"
+    r"rolling_mean\(volume_i\s*,\s*lookback=(\d+)\)")
+_CAP_TRANSFORM = "ln(cap_proxy) merge-as-of monthly"
+
+_WEEKDAY_INDEX = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4}
+
+
+def parse_cross_spec(h: dict[str, Any]) -> dict[str, Any]:
+    """Machine-read the whitelisted CROSS-path semantics off the frozen card
+    face. Returns ``{"conditioning", "target", "factor_spec"}`` (each None or
+    a spec dict). Non-CROSS cards (no ``view`` block, or a series-grammar
+    direction object) parse to all-None; anything that declares one of these
+    paths must do so consistently — a card that tells two stories is refused,
+    never guessed."""
+    empty = {"conditioning": None, "target": None, "factor_spec": None}
+    view = h.get("view")
+    if not isinstance(view, dict):
+        return dict(empty)
+    if isinstance(view.get("direction"), dict):
+        return dict(empty)  # series-grammar card: the parse_spec route owns it
+    if view.get("direction") not in ("pos", "neg"):
+        raise ViewcheckError(
+            f"H.view.direction {view.get('direction')!r} is not a "
+            f"CROSS direction ('pos'/'neg')")
+    code = h.get("factor_code")
+    if not isinstance(code, str) or not code.strip():
+        return dict(empty)
+    conditioning = None
+    m = _CONDITION_TOM_RE.search(code)
+    wd = _CONDITION_WEEKDAY_RE.search(code)
+    if m and wd:
+        raise ViewcheckError(
+            "H.factor_code declares two conditioning rules "
+            "(turn-of-month and weekday) — the face must carry exactly one")
+    if m:
+        conditioning = {"kind": "tom", "k": int(m.group(1))}
+        if conditioning["k"] < 1:
+            raise ViewcheckError(
+                f"conditioning k={conditioning['k']} is degenerate (< 1)")
+    elif wd:
+        day = wd.group(1)[:1].upper() + wd.group(1)[1:].lower()
+        if day not in _WEEKDAY_INDEX:
+            raise ViewcheckError(
+                f"conditioning weekday {wd.group(1)!r} is not a trading day")
+        conditioning = {"kind": "weekday", "day": day}
+    evaluator = str((view.get("feasibility") or {}).get("evaluator") or "")
+    declared = "conditioned subsample" in evaluator
+    if (conditioning is None) != (not declared):
+        if conditioning is None:
+            raise ViewcheckError(
+                "the card's evaluator declares a conditioned subsample but "
+                "the face carries no conditioning rule — two stories")
+        raise ViewcheckError(
+            "the face carries a conditioning rule but the card's evaluator "
+            "does not declare the conditioned subsample — two stories")
+    target = None
+    if _TARGET_INTRADAY_RE.search(code):
+        target = {"kind": "intraday", "expr": "close/open-1"}
+    factor_spec = None
+    cap = _SPEC_CAP_RE.search(code)
+    if cap:
+        if "merge-as-of monthly" not in cap.group(1):
+            raise ViewcheckError(
+                "the cap-proxy face line must declare the merge-as-of "
+                "monthly meta convention (Scenario A lineage) in its "
+                "comment — it does not")
+        factor_spec = {"kind": "engine_cap_proxy",
+                       "transform": _CAP_TRANSFORM}
+    else:
+        bk = _SPEC_EXT_BREAKOUT_RE.search(code)
+        sg = _SPEC_EXT_SURGE_RE.search(code)
+        if bk or sg:
+            if not (bk and sg) or "EXT: uses extra.high" not in code:
+                raise ViewcheckError(
+                    "the breakout/surge face is half-declared — the EXT "
+                    "spec needs both lines and the extra.high marker")
+            factor_spec = {
+                "kind": "engine_ext_breakout",
+                "transform": (f"close>rolling_max(high,{bk.group(1)}) & "
+                              f"volume>=2*rolling_mean(volume,{sg.group(1)})"),
+                "lookback": int(bk.group(1)),
+                "volume_lookback": int(sg.group(1)),
+            }
+    return {"conditioning": conditioning, "target": target,
+            "factor_spec": factor_spec}
+
+
+# ------------------------------------------------------- spec-path signals
+
+
+def load_extra_highs(snapshot_dir: str | Path) -> dict[str, dict[str, float]]:
+    """Load the pinned extra panel's ``high`` column from
+    ``meta/extra_panel.csv`` (verbatim copy of the derived extra fixture,
+    pinned by the manifest like every meta file). The EXT spec path reads
+    the high column ONLY — the card's declared verdict plane."""
+    info = fingerprint(snapshot_dir)
+    rel = "meta/extra_panel.csv"
+    if rel not in info.manifest.get("files", {}):
+        raise ViewcheckError(
+            f"snapshot does not pin {rel} — the EXT spec path refuses to "
+            f"read an unpinned panel")
+    import csv
+    highs: dict[str, dict[str, float]] = {}
+    with (Path(snapshot_dir) / rel).open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        header = reader.fieldnames or []
+        for need in ("date", "ticker", "high"):
+            if need not in header:
+                raise ViewcheckError(f"{rel}: no {need!r} column")
+        for n, row in enumerate(reader, start=2):
+            d = (row.get("date") or "").strip().replace("-", "")
+            tk = (row.get("ticker") or "").strip()
+            if len(d) != 8 or not d.isdigit() or not tk:
+                raise ViewcheckError(f"{rel} row {n}: bad date/ticker")
+            try:
+                highs.setdefault(tk, {})[d] = float(row["high"])
+            except (TypeError, ValueError):
+                raise ViewcheckError(
+                    f"{rel} row {n}: high is not numeric") from None
+    if not highs:
+        raise ViewcheckError(f"{rel}: no data rows")
+    return highs
+
+
+def _signal_digest(rows: dict[str, dict[str, float]]) -> str:
+    """Byte-stable content digest of one segment of a matrix-valued series."""
+    return sha256_bytes(canonical_json(
+        {d: {tk: round(v, 8) for tk, v in row.items()}
+         for d, row in sorted(rows.items())}))
+
+
+def build_spec_signal(snapshot_dir: str | Path, spec: dict[str, Any],
+                      frame: "engine.Frame"
+                      ) -> tuple[dict[str, dict[str, float]], list[dict]]:
+    """The whitelisted signal for a spec-path card, built from the pinned
+    snapshot ONLY (the card ships no sandbox code). Returns the signal
+    matrix plus per-month content-digest segments the gate compares —
+    a signal nobody computed from the pinned meta cannot ship a matching
+    segment, and a meta swap breaks the manifest hash first (FIB-24/27)."""
+    dates, tickers = frame.dates, frame.tickers
+    signal: dict[str, dict[str, float]] = {tk: {} for tk in tickers}
+    by_month: dict[str, dict[str, dict[str, float]]] = {}
+    if spec["kind"] == "engine_cap_proxy":
+        # Scenario A lineage: the monthly caps meta, merged as-of the month
+        # (every date of a month reads that month's caps row — the same
+        # convention the replication gate recomputes neutralized metrics
+        # from), transform ln() — the registered size proxy.
+        meta = replication.load_monthly_meta(snapshot_dir)
+        caps = meta.get("caps") or {}
+        for d in dates:
+            month_caps = caps.get(d[:6]) or {}
+            for tk in tickers:
+                cap = month_caps.get(tk)
+                if cap is not None and cap > 0:
+                    signal[tk][d] = math.log(cap)
+                    by_month.setdefault(d[:6], {}).setdefault(
+                        d, {})[tk] = math.log(cap)
+    elif spec["kind"] == "engine_ext_breakout":
+        highs = load_extra_highs(snapshot_dir)
+        lb = spec["lookback"]
+        vlb = spec["volume_lookback"]
+        if lb < 2 or vlb < 2:
+            raise ViewcheckError(
+                "EXT spec lookbacks are degenerate (< 2)")
+        for tk in tickers:
+            hi, vol = highs.get(tk, {}), frame.volumes.get(tk, {})
+            cl = frame.closes.get(tk, {})
+            for i, d in enumerate(dates):
+                if i < max(lb, vlb):
+                    continue
+                past = dates[i - lb:i]
+                vpast = dates[i - vlb:i]
+                window = [hi.get(p) for p in past]
+                vwindow = [vol.get(p) for p in vpast]
+                c = cl.get(d)
+                v = vol.get(d)
+                if (c is None or v is None
+                        or any(w is None for w in window)
+                        or any(w is None for w in vwindow)):
+                    continue  # an unjudgeable day stays unnamed — coverage gap
+                breakout = c > max(window)
+                vmean = fmean(vwindow)
+                surge = vmean > 0 and v >= 2.0 * vmean
+                flag = 1.0 if (breakout and surge) else 0.0
+                signal[tk][d] = flag
+                by_month.setdefault(d[:6], {}).setdefault(d, {})[tk] = flag
+    else:
+        raise ViewcheckError(
+            f"factor_spec kind {spec['kind']!r} is not on the whitelist — "
+            f"the spec path refuses to improvise a signal")
+    segments = [{"month": m, "digest": _signal_digest(rows),
+                 "n_days": len(rows)}
+                for m, rows in sorted(by_month.items())]
+    return signal, segments
+
+
+def recompute_spec_card(snapshot_dir: str | Path,
+                        h: dict[str, Any]) -> dict[str, Any]:
+    """Gate-side recompute for a spec-path card (R2): signal from the pinned
+    meta/panel per the registered spec, metrics through the default engine
+    harness (close-to-close, byte-invariant), standalone verdict at
+    n_trials=1 — every section the E card ships, recomputed. Returns
+    ``{"spec", "summary", "signal_segments", "verdict"}`` (the same section
+    names the cross_block contract carries)."""
+    spec = parse_cross_spec(h).get("factor_spec")
+    if spec is None:
+        raise ViewcheckError(
+            "spec-path recompute: the frozen card face declares no "
+            "whitelisted factor spec — the E card's spec matches no "
+            "registered semantics")
+    frame = engine.load_frame(snapshot_dir, h.get("window"))
+    signal, segments = build_spec_signal(snapshot_dir, spec, frame)
+    metrics = engine.evaluate_signal(frame, signal)
+    verdict, _ = admission.evaluate(h.get("admission", {}), metrics)
+    return {"spec": spec, "summary": metrics, "signal_segments": segments,
+            "verdict": verdict}
+
+
+# ------------------------------------------------- conditioned/target plane
+
+
+def _condition_mask(dates: list[str],
+                    rule: dict[str, Any] | None) -> set[str] | None:
+    """The registered conditioning mask, mechanically derived from the date
+    column (calendar arithmetic — no price data, no guessing)."""
+    if rule is None:
+        return None
+    if rule["kind"] == "weekday":
+        want = _WEEKDAY_INDEX[rule["day"]]
+        return {d for d in dates
+                if date(int(d[:4]), int(d[4:6]), int(d[6:])).weekday() == want}
+    if rule["kind"] == "tom":
+        k = rule["k"]
+        by_month: dict[str, list[str]] = {}
+        for d in dates:
+            by_month.setdefault(d[:6], []).append(d)
+        mask: set[str] = set()
+        for month, ds in by_month.items():
+            if len(ds) < k:
+                raise ViewcheckError(
+                    f"month {month} has {len(ds)} trading days — fewer than "
+                    f"the registered turn-of-month window k={k}")
+            mask.update(ds[-k:])
+        return mask
+    raise ViewcheckError(
+        f"conditioning kind {rule['kind']!r} is not on the whitelist — "
+        f"the evaluator refuses to improvise a subsample")
+
+
+def _spearman_b(xs: list[float], ys: list[float]) -> float | None:
+    """Implementation B: stdlib correlation over the engine's average ranks.
+    None = degenerate day (zero spread in the ranks) — not scored, exactly
+    like the engine skips it."""
+    try:
+        return correlation(engine._ranks(xs), engine._ranks(ys))
+    except StatisticsError:
+        return None
+
+
+def evaluate_cross(frame: "engine.Frame",
+                   signal: dict[str, dict[str, float]],
+                   spec: dict[str, Any]) -> dict[str, Any]:
+    """Whitelisted CROSS evaluation with the registered target and
+    conditioning semantics, engine-aligned metric keys:
+
+    - target None            : next-day close-to-close (the engine's pairing);
+    - target intraday (R3)   : same-day ``close/open - 1`` — the registered
+      target, read off the card face, never a silent close-to-close
+      downgrade;
+    - conditioning (ruling 4): only the mask's days are scored, and
+      ``n_dates`` / ``coverage`` live INSIDE the subsample.
+
+    Each scored day's rank IC is computed twice (engine spearman vs stdlib
+    correlation on the same average ranks) and refused on >1e-12
+    disagreement. Returns ``{metrics, ic_segments, conditioning, target}``
+    where ``conditioning``/``target`` carry the recompute-ready block
+    sections (mask segments; per-month content digests of the intraday
+    target series)."""
+    dates, tickers = frame.dates, frame.tickers
+    mask = _condition_mask(dates, spec.get("conditioning"))
+    intraday = (spec.get("target") or {}).get("kind") == "intraday"
+    ics: list[float] = []
+    coverages: list[float] = []
+    ic_by_month: dict[str, list[float]] = {}
+    for i, d in enumerate(dates):
+        if mask is not None and d not in mask:
+            continue
+        ids, xs, ys = [], [], []
+        for tk in tickers:
+            v = signal.get(tk, {}).get(d)
+            if v is None:
+                continue
+            if intraday:
+                o = frame.opens.get(tk, {}).get(d)
+                c = frame.closes.get(tk, {}).get(d)
+                if o is None or c is None or o <= 0:
+                    continue
+                y = c / o - 1.0
+            else:
+                if i + 1 >= len(dates):
+                    continue
+                c_now = frame.closes.get(tk, {}).get(d)
+                c_fwd = frame.closes.get(tk, {}).get(dates[i + 1])
+                if c_now is None or c_fwd is None or c_now <= 0:
+                    continue
+                y = c_fwd / c_now - 1.0
+            ids.append(tk)
+            xs.append(float(v))
+            ys.append(y)
+        if len(xs) < MIN_CROSS_NAMES:
+            continue
+        a = engine.spearman(xs, ys)
+        b = _spearman_b(xs, ys)
+        if a is None or b is None:
+            continue  # degenerate day (no rank spread): not scored
+        if abs(a - b) > CROSS_IC_TOL:
+            raise ViewcheckError(
+                f"daily rank IC dual-implementation disagreement on {d} "
+                f"({a!r} vs {b!r}) — refusing to emit a number")
+        ics.append(a)
+        coverages.append(len(xs) / len(tickers))
+        ic_by_month.setdefault(d[:6], []).append(a)
+    if not ics:
+        raise ViewcheckError(
+            "no evaluation day produced an IC (signal too sparse for the "
+            "registered window/mask)")
+    mean = fmean(ics)
+    sd = pstdev(ics) if len(ics) > 1 else 0.0
+    metrics = {
+        "rankic_mean": round(mean, 6),
+        "rankic_tstat": round(mean / (sd / len(ics) ** 0.5), 6)
+        if sd > 0 else 0.0,
+        "n_dates": len(ics),
+        "coverage": round(fmean(coverages), 6),
+    }
+    ic_segments = [{"month": m, "n_days": len(v),
+                    "ic_mean": round(fmean(v), 6)}
+                   for m, v in sorted(ic_by_month.items())]
+    conditioning = None
+    if mask is not None:
+        by_month: dict[str, list[str]] = {}
+        for d in sorted(mask):
+            by_month.setdefault(d[:6], []).append(d)
+        conditioning = dict(spec["conditioning"])
+        conditioning["segments"] = [
+            {"month": m, "n_days": len(ds), "first": ds[0], "last": ds[-1]}
+            for m, ds in sorted(by_month.items())]
+    target = None
+    if intraday:
+        tgt_by_month: dict[str, dict[str, dict[str, float]]] = {}
+        for d in dates:
+            row: dict[str, float] = {}
+            for tk in tickers:
+                o = frame.opens.get(tk, {}).get(d)
+                c = frame.closes.get(tk, {}).get(d)
+                if o is None or c is None or o <= 0:
+                    continue
+                row[tk] = round(c / o - 1.0, 8)
+            if row:
+                tgt_by_month.setdefault(d[:6], {})[d] = row
+        target = dict(spec["target"])
+        target["segments"] = [
+            {"month": m, "n_days": len(rows),
+             "digest": _signal_digest(rows)}
+            for m, rows in sorted(tgt_by_month.items())]
+    return {"metrics": metrics, "ic_segments": ic_segments,
+            "conditioning": conditioning, "target": target}
+
+
+def recompute_cross(snapshot_dir: str | Path, h: dict[str, Any],
+                    signal: dict[str, dict[str, float]]) -> dict[str, Any]:
+    """Gate-side recompute for a conditioned/target card: the sandbox signal
+    (already recomputed from ``factor_code`` by the caller) is evaluated
+    under the card face's registered semantics; every block section the E
+    card ships is recomputed here."""
+    spec = parse_cross_spec(h)
+    if spec["conditioning"] is None and spec["target"] is None:
+        raise ViewcheckError(
+            "cross recompute: the frozen card face declares neither a "
+            "conditioning rule nor a target spec — the default engine "
+            "route owns this card, not the whitelist")
+    ev = evaluate_cross(engine.load_frame(snapshot_dir, h.get("window")),
+                        signal, spec)
+    verdict, _ = admission.evaluate(h.get("admission", {}), ev["metrics"])
+    return {"summary": ev["metrics"], "ic_segments": ev["ic_segments"],
+            "conditioning": ev["conditioning"], "target": ev["target"],
+            "verdict": verdict}
+
+
+def cross_block(snapshot_dir: str | Path, h: dict[str, Any],
+                signal: dict[str, dict[str, float]] | None = None
+                ) -> dict[str, Any]:
+    """The E card's ``cross_block`` — every section the gate compares,
+    produced by exactly the functions the gate recomputes with."""
+    spec = parse_cross_spec(h)
+    if spec["factor_spec"] is not None:
+        re = recompute_spec_card(snapshot_dir, h)
+        return {"evaluator": engine.EVAL_ID, "spec": dict(re["spec"]),
+                "signal_segments": re["signal_segments"],
+                "summary": dict(re["summary"]), "verdict": re["verdict"]}
+    if signal is None:
+        raise ViewcheckError(
+            "cross_block: the conditioned/target route needs the sandbox "
+            "signal matrix")
+    re = recompute_cross(snapshot_dir, h, signal)
+    return {"evaluator": CROSS_EVAL_ID,
+            "conditioning": re["conditioning"], "target": re["target"],
+            "ic_segments": re["ic_segments"], "summary": dict(re["summary"]),
+            "verdict": re["verdict"]}
+
+
+def recompute_cross_block(snapshot_dir: str | Path, h: dict[str, Any],
+                          signal: dict[str, dict[str, float]] | None = None
+                          ) -> dict[str, Any]:
+    """The gate-side recompute of ``cross_block`` (both routes)."""
+    return cross_block(snapshot_dir, h, signal)
+
+
+__all__ = ["EVAL_ID", "CROSS_EVAL_ID", "ViewcheckError", "parse_spec",
+           "parse_cross_spec", "load_series", "load_extra_highs",
            "zscore_rolling", "forward_return", "leadlag_block_corr",
            "block_summary", "compute_block", "recompute_timeseries_block",
-           "evaluate_timeseries", "diagnose_lag", "b9_row",
+           "evaluate_timeseries", "diagnose_lag", "build_spec_signal",
+           "recompute_spec_card", "evaluate_cross", "recompute_cross",
+           "cross_block", "recompute_cross_block", "b9_row",
            "honest_failure_rate", "render_b9_markdown"]

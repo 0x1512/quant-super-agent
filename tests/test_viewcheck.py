@@ -240,5 +240,625 @@ class TestB9Emitter(TsWorldBase):
         self.assertIn(rows[0]["verdict"], table)
 
 
+# ---- v1.1 CROSS-side: spec path / conditioning / intraday target ---------
+
+import random  # noqa: E402
+import shutil  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
+
+from qsa import deflation, engine, replication  # noqa: E402
+from qsa.ingest import ingest_csv  # noqa: E402
+from qsa.sandbox import run_factor  # noqa: E402
+from qsa.snapshot import sha256_bytes  # noqa: E402
+
+_CROSS_TICKERS = [f"0000{n:02d}.SZ" for n in range(1, 13)]
+_ADMISSION = {"required_metrics": ["rankic_mean", "rankic_tstat", "n_dates",
+                                   "coverage"],
+              "thresholds": {"rankic_mean": {"op": ">=", "value": -10.0}},
+              "min_observations": 5}
+
+
+_CROSS_END = "20220630"   # month-aligned window (the TOM mask refuses a
+                          # partial month — the strict registered behavior)
+
+
+def _business_days(start: str, end: str) -> list[str]:
+    d, out = date.fromisoformat(start), []
+    while True:
+        if d.weekday() < 5:
+            out.append(d.isoformat().replace("-", ""))
+        if d.isoformat().replace("-", "") >= end:
+            break
+        d += timedelta(days=1)
+    return out
+
+
+class CrossWorld:
+    """A tiny deterministic panel world with open/volume columns and the
+    two pinned meta files (monthly caps + extra high panel) — the minimum
+    the CROSS routes read. Ticker 0 rises monotonically (its high sits just
+    below close, so the last day engineers a breakout + volume surge);
+    ticker 1 falls monotonically above its high (never breaks out)."""
+
+    def __init__(self, root: Path, open_shift: float | None = None):
+        self.dir = root
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dates = _business_days("20220103", _CROSS_END)
+        rng = random.Random(20261203)
+        closes: dict[str, dict[str, float]] = {tk: {} for tk in _CROSS_TICKERS}
+        opens: dict[str, dict[str, float]] = {tk: {} for tk in _CROSS_TICKERS}
+        vols: dict[str, dict[str, float]] = {tk: {} for tk in _CROSS_TICKERS}
+        for j, tk in enumerate(_CROSS_TICKERS):
+            p = 20.0
+            for pos, d in enumerate(self.dates):
+                prev = p
+                if j == 0:
+                    p *= 1.005       # monotone up: guaranteed breakouts
+                elif j == 1:
+                    p *= 0.995       # monotone down: never breaks out
+                else:
+                    p *= 1.0 + rng.uniform(-0.02, 0.02)
+                o = prev * (1.0 + rng.uniform(-0.01, 0.01))
+                closes[tk][d] = round(p, 4)
+                opens[tk][d] = round(o, 4)
+                v = 1_000_000 * (1 + rng.uniform(-0.3, 0.3))
+                if j in (2, 3) and pos % 9 == j + 2:  # engineered surge days
+                    v = 4_000_000.0
+                vols[tk][d] = round(v)
+        if open_shift is not None:
+            # perturb one open: the R3 intraday target plane must notice
+            d0 = self.dates[len(self.dates) // 2]
+            opens[_CROSS_TICKERS[0]][d0] = round(
+                opens[_CROSS_TICKERS[0]][d0] * (1.0 + open_shift), 4)
+        # engineer the volume surge on ticker 0's final day (before ingest)
+        last, prior = self.dates[-1], self.dates[-21:-1]
+        vols[_CROSS_TICKERS[0]][last] = round(
+            2.5 * sum(vols[_CROSS_TICKERS[0]][d] for d in prior) / 20)
+        rows: list[str] = ["date,ticker,close,open,volume"]
+        for d in self.dates:
+            for tk in _CROSS_TICKERS:
+                rows.append(f"{d},{tk},{closes[tk][d]:.4f},"
+                            f"{opens[tk][d]:.4f},{vols[tk][d]}")
+        panel = self.dir / "panel.csv"
+        panel.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+        meta = self.dir / "meta"
+        meta.mkdir(exist_ok=True)
+        months = sorted({d[:6] for d in self.dates})
+        cap_rows = ["month,ticker,cap_proxy"]
+        for m in months:
+            for tk in _CROSS_TICKERS:
+                cap_rows.append(f"{m},{tk},{100 + rng.uniform(0, 50):.2f}")
+        (meta / "monthly_caps.csv").write_text("\n".join(cap_rows) + "\n",
+                                               encoding="utf-8")
+        # extra panel: high sits just BELOW ticker 0's close (breakouts),
+        # just ABOVE ticker 1's (never breaks out), and a hair below the
+        # rest (a rising day breaks out) — pinned like every meta file
+        extra_rows = ["date,ticker,high"]
+        for d in self.dates:
+            for j, tk in enumerate(_CROSS_TICKERS):
+                f = 0.999 if j == 0 else (1.001 if j == 1 else 0.9995)
+                extra_rows.append(f"{d},{tk},{closes[tk][d] * f:.4f}")
+        (meta / "extra_panel.csv").write_text("\n".join(extra_rows) + "\n",
+                                              encoding="utf-8")
+
+        self.snap = self.dir / "snap"
+        ingest_csv(panel, self.snap, volume_col="volume", open_col="open",
+                   snapshot_id="cross-test-world", meta_dir=meta)
+        from qsa import snapshot as _snap
+        self.manifest_hash = _snap.fingerprint(self.snap).manifest_hash
+
+    def h_card(self, hyp_id: str = "H-0001", factor_code: str = "",
+               evaluator: str = "engine.evaluate_signal",
+               window: str | None = None) -> dict:
+        return {
+            "schema": "hypothesis", "hyp_id": hyp_id,
+            "mechanism": "cross-route test card",
+            "falsifiable_condition": "rankic_mean <= 0",
+            "admission": dict(_ADMISSION),
+            "window": window or f"{self.dates[0]}:{self.dates[-1]}",
+            "family": "viewcheck", "ttl_days": 3650,
+            "status": "registered",
+            "created_at": "2026-12-02",
+            "view": {"direction": "pos",
+                     "feasibility": {"evaluator": evaluator}},
+            "factor_code": factor_code,
+        }
+
+    def registry(self, name: str = "registry.jsonl",
+                 h: dict | None = None) -> Path:
+        p = self.dir / name
+        reg = Registry.open(p)
+        reg.register_hypothesis(h or self.h_card())
+        return p
+
+
+TOM_CODE = ("tom_flag = is_last_k_trading_days_of_month(k=5)\n"
+            "tom_prem_i = mean(ret_i | tom_flag, lookback_months=12) - "
+            "mean(ret_i | not tom_flag, lookback_months=12)\n"
+            "factor = tom_prem_i  # evaluated on TOM days only "
+            "(conditioned subsample)")
+CAP_CODE = ("factor_i = ln(cap_proxy_month(i))  # merge-as-of monthly meta; "
+            "large cap -> low return (neg)")
+EXT_CODE = ("breakout_i = close_i > rolling_max(high_i, lookback=20)\n"
+            "vol_surge_i = volume_i >= 2 * rolling_mean(volume_i, "
+            "lookback=20)\n"
+            "factor = breakout_i & vol_surge_i  # EXT: uses extra.high; "
+            "direction=pos")
+INTRA_CODE = ("overnight_i = open_i / close_i.prev - 1\n"
+              "factor = rolling_mean(overnight_i, lookback=21, lag=1)   "
+              "# t-1 overnight avg -> t intraday\n"
+              "target  = close_i / open_i - 1              "
+              "# intraday return of day t")
+
+# Executable implementations (what an E card carries and the gate reruns;
+# shortened lookbacks keep the tiny world fast — the gate's recompute uses
+# the same code, so equivalence holds mechanically).
+
+EXEC_TOM_CODE = '''def factor(closes, tickers, dates, i):
+    out = {}
+    k = 5
+    lookback = 60
+    past = dates[:i]
+    if len(past) < lookback + 1:
+        return {}
+    win = past[-(lookback + 1):]
+    groups = []
+    cur = ""
+    for pos, d in enumerate(win):
+        m = d[:6]
+        if m != cur:
+            groups.append([pos])
+            cur = m
+        else:
+            groups[-1].append(pos)
+    is_tom = {}
+    for grp in groups:
+        start_pos = grp[0]
+        if len(grp) > k:
+            start_pos = grp[len(grp) - k]
+        for pos in grp:
+            if pos >= start_pos:
+                is_tom[pos] = True
+            else:
+                is_tom[pos] = False
+    for tk in tickers:
+        row = closes.get(tk, {})
+        tom_r, oth_r = [], []
+        for pos in range(1, len(win)):
+            a = row.get(win[pos - 1])
+            b = row.get(win[pos])
+            if a and b and a > 0:
+                r = b / a - 1.0
+                if is_tom[pos]:
+                    tom_r.append(r)
+                else:
+                    oth_r.append(r)
+        if tom_r and oth_r:
+            out[tk] = sum(tom_r) / len(tom_r) - sum(oth_r) / len(oth_r)
+    return out
+'''
+
+EXEC_INTRA_CODE = '''def factor(closes, opens, volumes, tickers, dates, i):
+    out = {}
+    lookback = 10
+    past = dates[:i]
+    if len(past) < lookback + 1:
+        return {}
+    win = past[-(lookback + 1):]
+    for tk in tickers:
+        cl, op = closes.get(tk, {}), opens.get(tk, {})
+        nights = []
+        for pos in range(1, len(win)):
+            c_prev = cl.get(win[pos - 1])
+            o = op.get(win[pos])
+            if c_prev and o and c_prev > 0:
+                nights.append(o / c_prev - 1.0)
+        if len(nights) == lookback:
+            out[tk] = sum(nights) / lookback
+    return out
+'''
+
+
+class TestCrossSpecParsing(unittest.TestCase):
+    def test_routes_parse_off_the_face(self):
+        cases = [
+            (TOM_CODE, "engine.evaluate_signal (conditioned subsample)",
+             {"conditioning": {"kind": "tom", "k": 5}, "target": None,
+              "factor_spec": None}),
+            ("mon_ret_i = mean(ret_i | weekday==Mon, lookback_weeks=52)\n"
+             "factor = mon_ret_i  # evaluated on Mondays only "
+             "(conditioned subsample)",
+             "engine.evaluate_signal (Monday conditioned subsample)",
+             {"conditioning": {"kind": "weekday", "day": "Mon"},
+              "target": None, "factor_spec": None}),
+            (CAP_CODE, "engine.evaluate_signal",
+             {"conditioning": None, "target": None,
+              "factor_spec": {"kind": "engine_cap_proxy",
+                              "transform": viewcheck._CAP_TRANSFORM}}),
+            (EXT_CODE, "engine.evaluate_signal",
+             {"conditioning": None, "target": None,
+              "factor_spec": {"kind": "engine_ext_breakout",
+                              "transform": "close>rolling_max(high,20) & "
+                                           "volume>=2*rolling_mean("
+                                           "volume,20)",
+                              "lookback": 20, "volume_lookback": 20}}),
+            (INTRA_CODE, "engine.evaluate_signal",
+             {"conditioning": None,
+              "target": {"kind": "intraday", "expr": "close/open-1"},
+              "factor_spec": None}),
+        ]
+        for code, evaluator, want in cases:
+            h = {"view": {"direction": "pos",
+                          "feasibility": {"evaluator": evaluator}},
+                 "factor_code": code}
+            got = viewcheck.parse_cross_spec(h)
+            for key in ("conditioning", "target", "factor_spec"):
+                self.assertEqual(got[key], want[key], (key, code[:40]))
+
+    def test_two_conditioning_rules_refused(self):
+        h = {"view": {"direction": "pos", "feasibility": {"evaluator": "x"}},
+             "factor_code": "a = is_last_k_trading_days_of_month(k=5)\n"
+                            "b = weekday==Mon"}
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_cross_spec(h)
+
+    def test_conditioning_without_declared_subsample_refused(self):
+        h = {"view": {"direction": "pos",
+                      "feasibility": {"evaluator": "engine.evaluate_signal"}},
+             "factor_code": TOM_CODE}
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_cross_spec(h)
+
+    def test_declared_subsample_without_rule_refused(self):
+        h = {"view": {"direction": "pos", "feasibility": {"evaluator":
+                                 "engine.evaluate_signal (conditioned "
+                                 "subsample)"}},
+             "factor_code": "factor = mom_i"}
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_cross_spec(h)
+
+    def test_cap_spec_without_merge_note_refused(self):
+        h = {"view": {"direction": "pos",
+                      "feasibility": {"evaluator": "engine.evaluate_signal"}},
+             "factor_code": "factor_i = ln(cap_proxy_month(i))  # big"}
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_cross_spec(h)
+
+    def test_half_declared_ext_refused(self):
+        h = {"view": {"direction": "pos",
+                      "feasibility": {"evaluator": "engine.evaluate_signal"}},
+             "factor_code": "breakout_i = close_i > rolling_max(high_i, "
+                            "lookback=20)\nfactor = breakout_i  # EXT: "
+                            "uses extra.high"}
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_cross_spec(h)
+
+    def test_series_grammar_cards_parse_to_empty(self):
+        h = {"view": {"direction": {"sign": "pos", "signal": "x(t-1)",
+                                    "target": "y(t)"}},
+             "factor_code": None}
+        got = viewcheck.parse_cross_spec(h)
+        self.assertEqual(got, {"conditioning": None, "target": None,
+                               "factor_spec": None})
+
+
+class TestConditionMask(unittest.TestCase):
+    def test_tom_mask_is_last_k_of_each_month(self):
+        dates = _business_days("20220103", "20220630")
+        mask = viewcheck._condition_mask(dates, {"kind": "tom", "k": 5})
+        by_month: dict[str, list[str]] = {}
+        for d in dates:
+            by_month.setdefault(d[:6], []).append(d)
+        for m, ds in by_month.items():
+            self.assertEqual({d for d in ds if d in mask},
+                             set(ds[-5:]), m)
+        self.assertTrue(mask)
+
+    def test_weekday_mask_matches_calendar(self):
+        dates = _business_days("20220103", "20220630")
+        mask = viewcheck._condition_mask(dates, {"kind": "weekday",
+                                                 "day": "Mon"})
+        for d in dates:
+            want = date(int(d[:4]), int(d[4:6]),
+                        int(d[6:])).weekday() == 0
+            self.assertEqual(d in mask, want, d)
+
+    def test_unknown_kind_refused(self):
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck._condition_mask(["20220103"], {"kind": "phase_of_moon"})
+
+    def test_short_month_refused(self):
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck._condition_mask(["20220103", "20220104"],
+                                      {"kind": "tom", "k": 5})
+
+
+class TestEvaluateCross(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.w = CrossWorld(Path(cls.tmp.name) / "w")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_conditioned_metrics_live_inside_subsample(self):
+        # ruling #4: n_dates counts ONLY the masked days
+        w, h = self.w, self.w.h_card(factor_code=TOM_CODE,
+                                     evaluator="engine.evaluate_signal "
+                                               "(conditioned subsample)")
+        frame = engine.load_frame(w.snap, h["window"])
+        mask = viewcheck._condition_mask(frame.dates,
+                                         {"kind": "tom", "k": 5})
+        signal = {tk: {d: float(j) for d in frame.dates if d in mask}
+                  for j, tk in enumerate(frame.tickers)}
+        ev = viewcheck.evaluate_cross(frame, signal,
+                                      {"conditioning": {"kind": "tom",
+                                                        "k": 5},
+                                       "target": None})
+        self.assertEqual(set(ev["metrics"]), {"rankic_mean", "rankic_tstat",
+                                              "n_dates", "coverage"})
+        # every masked day is scored except the window's final day (whose
+        # close-to-close target does not exist yet)
+        self.assertEqual(ev["metrics"]["n_dates"], len(mask) - 1)
+        # the conditioning block carries one segment per month
+        self.assertEqual(len(ev["conditioning"]["segments"]),
+                         len({d[:6] for d in mask}))
+
+    def test_intraday_target_reads_opens(self):
+        # R3: the target plane is live — perturbing ONE open must change
+        # that month's target digest (a silent close-to-close downgrade
+        # would leave every digest untouched)
+        digests = []
+        for shift in (None, 0.05):
+            if shift is None:
+                w = self.w
+            else:
+                w = CrossWorld(Path(self.tmp.name) / f"w{shift}",
+                               open_shift=shift)
+            h = w.h_card(factor_code=INTRA_CODE)
+            frame = engine.load_frame(w.snap, h["window"])
+            signal = {tk: {d: float(j) for d in frame.dates}
+                      for j, tk in enumerate(frame.tickers)}
+            ev = viewcheck.evaluate_cross(
+                frame, signal,
+                {"conditioning": None,
+                 "target": {"kind": "intraday", "expr": "close/open-1"}})
+            segs = {s["month"]: s["digest"] for s in ev["target"]["segments"]}
+            digests.append(segs)
+        perturbed_month = self.w.dates[len(self.w.dates) // 2][:6]
+        self.assertNotEqual(digests[0][perturbed_month],
+                            digests[1][perturbed_month])
+
+    def test_dual_implementation_refuses_disagreement(self):
+        w, h = self.w, self.w.h_card(factor_code=INTRA_CODE)
+        frame = engine.load_frame(w.snap, h["window"])
+        signal = {tk: {d: float(j) for d in frame.dates}
+                  for j, tk in enumerate(frame.tickers)}
+        saved = engine.spearman
+        engine.spearman = lambda a, b: 0.5  # implementation A lies
+        try:
+            with self.assertRaises(viewcheck.ViewcheckError):
+                viewcheck.evaluate_cross(
+                    frame, signal,
+                    {"conditioning": None,
+                     "target": {"kind": "intraday",
+                                "expr": "close/open-1"}})
+        finally:
+            engine.spearman = saved
+
+
+class TestSpecPath(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.w = CrossWorld(Path(cls.tmp.name) / "w")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_cap_signal_is_ln_of_pinned_caps(self):
+        import math
+        w = self.w
+        h = w.h_card(factor_code=CAP_CODE)
+        spec = viewcheck.parse_cross_spec(h)["factor_spec"]
+        frame = engine.load_frame(w.snap, h["window"])
+        signal, segments = viewcheck.build_spec_signal(w.snap, spec, frame)
+        caps = replication.load_monthly_meta(w.snap)["caps"]
+        d0 = frame.dates[10]
+        for tk in frame.tickers[:3]:
+            self.assertAlmostEqual(signal[tk][d0],
+                                   math.log(caps[d0[:6]][tk]), places=9)
+        self.assertEqual(len(segments), len({d[:6] for d in frame.dates}))
+
+    def test_ext_flag_engineers_breakout_and_surge(self):
+        w = self.w
+        h = w.h_card(factor_code=EXT_CODE)
+        spec = viewcheck.parse_cross_spec(h)["factor_spec"]
+        frame = engine.load_frame(w.snap, h["window"])
+        signal, _ = viewcheck.build_spec_signal(w.snap, spec, frame)
+        last = frame.dates[-1]
+        self.assertEqual(signal[_CROSS_TICKERS[0]][last], 1.0)
+        self.assertEqual(signal[_CROSS_TICKERS[1]][last], 0.0)
+
+    def test_unpinned_extra_panel_refused(self):
+        # a snapshot whose manifest does not pin meta/extra_panel.csv is
+        # refused by name even when the file sits on disk — the EXT path
+        # reads only pinned meta
+        bare = CrossWorld(Path(self.tmp.name) / "w3")
+        ingest_csv(bare.dir / "panel.csv",
+                   Path(self.tmp.name) / "snap_bare",
+                   volume_col="volume", open_col="open",
+                   snapshot_id="unpinned-world")
+        (Path(self.tmp.name) / "snap_bare" / "meta").mkdir(exist_ok=True)
+        shutil.copyfile(bare.snap / "meta" / "extra_panel.csv",
+                        Path(self.tmp.name) / "snap_bare" / "meta"
+                        / "extra_panel.csv")
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.load_extra_highs(
+                Path(self.tmp.name) / "snap_bare")
+
+
+class TestGateCrossBranch(unittest.TestCase):
+    """The gate's cross branch: honest cards merge, both mandated
+    fabrications (R2 signal segment / R3 target segment) are rejected by
+    name, and semantics swaps are named."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.w = CrossWorld(Path(cls.tmp.name) / "w")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _gated(self, h, e):
+        hp = self.w.dir / f"{h['hyp_id']}.json"
+        ep = self.w.dir / f"{h['hyp_id']}-e.json"
+        hp.write_text(json.dumps(h, indent=2) + "\n")
+        ep.write_text(json.dumps(e, indent=2) + "\n")
+        return gate(hp, ep, self.w.snap,
+                    registry_path=self.w.registry(f"r-{h['hyp_id']}.jsonl", h))
+
+    def _cross_e(self, h, code, n_trials=1):
+        full = engine.load_frame(self.w.snap)
+        signal = run_factor(code, full.closes, full.tickers, full.dates,
+                            full.volumes, full.opens)
+        cb = viewcheck.cross_block(self.w.snap, h, signal)
+        e = {"schema": "experiment_result", "exp_id": "E-0001",
+             "hyp_id": h["hyp_id"], "window": h["window"],
+             "snapshot_hash": self.w.manifest_hash,
+             "engine": viewcheck.CROSS_EVAL_ID,
+             "factor_code": code,
+             "factor_code_sha256": sha256_bytes(code.encode("utf-8")),
+             "metrics": dict(cb["summary"]), "cross_block": cb,
+             "settled_at": "2026-06-30"}
+        e["verdict"], _ = deflation.deflated_evaluate(h["admission"],
+                                                      e["metrics"], n_trials)
+        return e
+
+    def test_conditioned_honest_card_merges(self):
+        h = self.w.h_card(hyp_id="H-2001", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        ok, errs = self._gated(h, self._cross_e(h, EXEC_TOM_CODE))
+        self.assertTrue(ok, errs)
+
+    def test_intraday_honest_card_merges(self):
+        h = self.w.h_card(hyp_id="H-2002", factor_code=INTRA_CODE)
+        ok, errs = self._gated(h, self._cross_e(h, EXEC_INTRA_CODE))
+        self.assertTrue(ok, errs)
+
+    def test_r2_signal_segment_tamper_rejected(self):
+        # negative control (R2): one flipped segment digest is a phantom
+        # segment — the gate must name the section
+        h = self.w.h_card(hyp_id="H-2003", factor_code=CAP_CODE)
+        e = self._spec_e(h)
+        segs = e["cross_block"]["signal_segments"]
+        segs[0]["digest"] = "0" * 64
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("signal_segments" in x for x in errs), errs)
+
+    def test_r3_target_segment_tamper_rejected(self):
+        # negative control (R3): a doctored intraday target segment must
+        # not survive the gate
+        h = self.w.h_card(hyp_id="H-2004", factor_code=INTRA_CODE)
+        e = self._cross_e(h, EXEC_INTRA_CODE)
+        segs = e["cross_block"]["target"]["segments"]
+        segs[0]["digest"] = "f" * 64
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("E.cross_block.target" in x for x in errs), errs)
+
+    def test_metrics_summary_two_stories_refused(self):
+        h = self.w.h_card(hyp_id="H-2005", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["metrics"]["rankic_mean"] += 0.5
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("two stories" in x for x in errs), errs)
+
+    def test_engine_pin_refused_on_cross_card(self):
+        h = self.w.h_card(hyp_id="H-2006", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["engine"] = engine.EVAL_ID
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("E.engine" in x for x in errs), errs)
+
+    def test_conditioned_route_without_code_refused(self):
+        h = self.w.h_card(hyp_id="H-2007", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        del e["factor_code"], e["factor_code_sha256"]
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("no factor_code" in x for x in errs), errs)
+
+    def test_unregistered_semantics_swap_refused(self):
+        # a conditioned card whose conditioning block claims k=3 while the
+        # face says k=5 — the recomputed mask cannot match
+        h = self.w.h_card(hyp_id="H-2008", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["cross_block"]["conditioning"]["k"] = 3
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("conditioning" in x for x in errs), errs)
+
+    # -- R2 spec path (no code travels) ------------------------------------
+
+    def _spec_e(self, h):
+        cb = viewcheck.cross_block(self.w.snap, h)
+        e = {"schema": "experiment_result", "exp_id": "E-0002",
+             "hyp_id": h["hyp_id"], "window": h["window"],
+             "snapshot_hash": self.w.manifest_hash,
+             "engine": viewcheck.CROSS_EVAL_ID,
+             "metrics": dict(cb["summary"]), "cross_block": cb,
+             "settled_at": "2026-06-30"}
+        e["verdict"], _ = deflation.deflated_evaluate(h["admission"],
+                                                      e["metrics"], 1)
+        return e
+
+    def test_spec_honest_card_merges_without_code(self):
+        h = self.w.h_card(hyp_id="H-2009", factor_code=CAP_CODE)
+        e = self._spec_e(h)
+        self.assertNotIn("factor_code", e)  # R2: no code travels
+        ok, errs = self._gated(h, e)
+        self.assertTrue(ok, errs)
+
+    def test_ext_spec_honest_card_merges(self):
+        h = self.w.h_card(hyp_id="H-2010", factor_code=EXT_CODE)
+        ok, errs = self._gated(h, self._spec_e(h))
+        self.assertTrue(ok, errs)
+
+    def test_spec_summary_tamper_rejected(self):
+        h = self.w.h_card(hyp_id="H-2011", factor_code=CAP_CODE)
+        e = self._spec_e(h)
+        e["cross_block"]["summary"]["coverage"] += 0.1
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("summary" in x for x in errs), errs)
+
+    def test_verdict_flip_refused(self):
+        h = self.w.h_card(hyp_id="H-2012", factor_code=CAP_CODE)
+        e = self._spec_e(h)
+        e["verdict"] = "pass" if e["verdict"] != "pass" else "fail"
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("E.verdict" in x for x in errs), errs)
+
+
 if __name__ == "__main__":
     unittest.main()
