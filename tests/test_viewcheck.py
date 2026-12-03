@@ -244,7 +244,7 @@ class TestB9Emitter(TsWorldBase):
 
 import random  # noqa: E402
 import shutil  # noqa: E402
-from datetime import date, timedelta  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
 
 from qsa import deflation, engine, replication  # noqa: E402
 from qsa.ingest import ingest_csv  # noqa: E402
@@ -263,7 +263,9 @@ _CROSS_END = "20220630"   # month-aligned window (the TOM mask refuses a
 
 
 def _business_days(start: str, end: str) -> list[str]:
-    d, out = date.fromisoformat(start), []
+    # compact dates need strptime: fromisoformat gains YYYYMMDD support
+    # only in 3.11+, but the CI matrix floor is 3.10
+    d, out = datetime.strptime(start, "%Y%m%d").date(), []
     while True:
         if d.weekday() < 5:
             out.append(d.isoformat().replace("-", ""))
