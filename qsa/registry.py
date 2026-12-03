@@ -31,6 +31,7 @@ class Registry:
         self.path = Path(path)
         self.entries: list[dict[str, Any]] = []
         self._hyp_ids: set[str] = set()
+        self._hyp_windows: dict[str, str] = {}      # hyp_id -> pinned window
         self._exp_ids: set[str] = set()
         self._families: dict[str, list[str]] = {}   # family -> [exp_id]
         self._oos_consumed: list[tuple[str, str, str]] = []  # (start, end, hyp_id)
@@ -51,6 +52,8 @@ class Registry:
         self.entries.append(entry)
         if entry["type"] == "hypothesis":
             self._hyp_ids.add(entry["hyp_id"])
+            if entry.get("window"):
+                self._hyp_windows[entry["hyp_id"]] = entry["window"]
         elif entry["type"] == "experiment":
             self._exp_ids.add(entry["exp_id"])
             self._families.setdefault(entry.get("family", "default"),
@@ -76,12 +79,25 @@ class Registry:
                                 f"(IDs are unique forever)")
         if h.get("oos_window"):
             self.check_oos_available(h["oos_window"])
-        self._append({"type": "hypothesis", "hyp_id": hyp_id,
-                      "family": h.get("family", "default"),
-                      "oos_window": h.get("oos_window")})
+        entry: dict[str, Any] = {"type": "hypothesis", "hyp_id": hyp_id,
+                                 "family": h.get("family", "default"),
+                                 "oos_window": h.get("oos_window")}
+        if h.get("window"):
+            # window pin (Scenario B / B6): the evaluation window is recorded
+            # at registration; the gate refuses a pair whose window differs.
+            # Key omitted for entries without a window so plain registrations
+            # stay byte-identical to the pre-pin line format.
+            entry["window"] = h["window"]
+        self._append(entry)
 
     def has_hypothesis(self, hyp_id: str) -> bool:
         return hyp_id in self._hyp_ids
+
+    def hyp_window(self, hyp_id: str) -> str | None:
+        """The window pinned at registration time, or None for hypotheses
+        registered before the window-pin field existed (the gate skips the
+        pin check for those legacy entries)."""
+        return self._hyp_windows.get(hyp_id)
 
     def record_review(self, r: dict[str, Any]) -> None:
         """Append a debate R card (bull/bear) — evidence trail, not a trial.

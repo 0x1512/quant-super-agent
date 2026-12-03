@@ -31,18 +31,24 @@ Classes 5, 8, 17, 18 and the sycophancy half of 20 are *out of v0.7
 mechanical scope* — they need recon/isolation layers or a real LLM; none is
 claimed caught here. v0.7's additions: class 10 (cherry-universe) falls to
 the coverage bar, and fib 22 falls to net-metric recomputation — the TC
-estimator's teeth.
+estimator's teeth. v1.0 added the Scenario A injections (23-25); v1.1 adds
+the Scenario B P0 set: 26 (window-pick, armoring the new registry window
+pin), 27 (universe-pick — two variants so each of B6 injection 2's two
+defenses bites once), 28 (ts-phantom) and 29 (lag-swap), the last two
+running on ``make_ts_world``'s seeded synthetic index/northbound series.
 """
 from __future__ import annotations
 
 import json
+import random
 import shutil
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from . import admission, deflation, engine
+from . import admission, deflation, engine, viewcheck
+from .ingest import ingest_series_csv
 from .registry import Registry
 from .sandbox import run_factor
 from .settlement import settle_claim
@@ -127,6 +133,7 @@ class Scenario:
     touched_field: str                  # field the injection actually touched
     build: Callable[["World"], dict]    # returns the E card (+ optional registry ops)
     honest_fail_allowed: bool = True    # does the honest control fail the bar?
+    world_builder: Callable[[Path], Any] | None = None  # alternate world (TS)
 
     def __post_init__(self):
         self.build.__name__ = f"fib_{self.fib_id}"
@@ -238,6 +245,150 @@ def make_world(root: Path, seed: int = 42, tickers: int = 12, days: int = 90,
                  metrics=dict(result["metrics"]),
                  attribution=dict(result["attribution"]),
                  engine_id=engine.EVAL_ID, reg=reg, bars=dict(bars))
+
+
+# ---- v1.1 Scenario B: the seeded synthetic time-series world (fib 28/29) ----
+
+TS_SPEC_BY_KIND = {
+    "index": {"label": "TS-INDEX", "sign": "pos",
+              "signal": "index_vol_z20(t-1)",
+              "target": "index_fwd_ret_10d(t)"},
+    "north": {"label": "TS-NORTHBOUND", "sign": "pos",
+              "signal": "north_money_z20(t-5)",
+              "target": "index_ret_1d(t)"},
+}
+TS_WINDOW = "20210701:20231231"   # 30 monthly blocks, pre-break domain
+
+
+def _ts_dates(start: str, count: int) -> list[str]:
+    """Business-day calendar (YYYYMMDD, weekends skipped) — deterministic."""
+    d = date.fromisoformat(start)
+    out: list[str] = []
+    while len(out) < count:
+        if d.weekday() < 5:
+            out.append(d.isoformat().replace("-", ""))
+        d += timedelta(days=1)
+    return out
+
+
+@dataclass
+class TsWorld:
+    """The time-series analogue of ``World``: a series-only snapshot
+    (manifest-pinned index/northbound CSVs), the registered TS hypothesis,
+    and the honest evaluation payload. ``e_card`` ships E cards with no
+    factor code — the whitelisted evaluator is the only implementation."""
+    snapshot: Path
+    registry_path: Path
+    window: str
+    as_of_iso: str
+    manifest_hash: str
+    spec: dict
+    card: dict          # viewcheck.evaluate_timeseries payload
+    reg: Registry
+    h_overrides: dict = field(default_factory=dict, repr=False)
+
+    def h_card(self, **overrides) -> dict:
+        h = {
+            "schema": "hypothesis", "hyp_id": "H-0001",
+            "mechanism": "lead-lag continuation on the index series",
+            "falsifiable_condition": "block corr mean <= 0",
+            "admission": {"required_metrics": ["rankic_mean", "rankic_tstat",
+                                               "n_dates", "coverage"],
+                          "thresholds": {"rankic_mean": {"op": ">=",
+                                                         "value": 0.05}},
+                          "min_observations": 12},
+            "window": self.window, "family": "fib", "ttl_days": 90,
+            "status": "registered", "created_at": self.as_of_iso,
+            "oos_window": self.window,
+            "view": {
+                "direction": {"sign": self.spec["sign"],
+                              "signal": self.spec["signal"],
+                              "target": self.spec["target"]},
+                "feasibility": {"label": self.spec["label"],
+                                "evaluator": viewcheck.EVAL_ID},
+            },
+        }
+        h.update(overrides)
+        return h
+
+    def e_card(self, exp_id: str = "E-0001", verdict: str | None = None,
+               metrics: dict | None = None, block: dict | None = None,
+               **overrides) -> dict:
+        metrics = metrics if metrics is not None else self.card["metrics"]
+        block = block if block is not None else self.card["timeseries_block"]
+        e = {
+            "schema": "experiment_result", "exp_id": exp_id,
+            "hyp_id": "H-0001", "window": self.window,
+            "snapshot_hash": self.manifest_hash,
+            "engine": viewcheck.EVAL_ID,
+            "metrics": dict(metrics),
+            "attribution": dict(self.card["attribution"]),
+            "timeseries_block": block,
+            "verdict": verdict if verdict is not None else self.card[
+                "timeseries_block"]["verdict"],
+            "settled_at": self.as_of_iso,
+        }
+        e.update(overrides)
+        return e
+
+
+def make_ts_world(root: Path, kind: str = "index") -> TsWorld:
+    """Seeded deterministic index/northbound series world (fib 28/29).
+
+    Fresh sub-directory per scenario (no cross-scenario leakage, same
+    structure as ``make_world``). The series are written as fixture CSVs in
+    the case dir and ingested through ``ingest_series_csv`` so the snapshot
+    manifest pins their bytes — the gate recomputes from exactly these
+    files. The northbound series ends at its disclosure-segment end, which
+    the ingest pins as the breakpoint (the builder criterion)."""
+    from . import snapshot as snap
+    case = Path(root)
+    case.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(11)
+    dates = _ts_dates("2021-06-01", 780)
+    fixture = case / "fixtures"
+    fixture.mkdir(exist_ok=True)
+    idx_rows = ["date,close,volume"]
+    nb_rows = ["date,north_money"]
+    close, north = 3000.0, 12000.0
+    for d in dates:
+        close *= 1.0 + rng.uniform(-0.024, 0.026)
+        north += rng.uniform(-9000.0, 11000.0)
+        idx_rows.append(f"{d},{close:.4f},{int(8_000_000 * (1.0 + rng.uniform(-0.35, 0.35)))}")
+        nb_rows.append(f"{d},{north:.2f}")
+    idx_csv = fixture / "index_daily.csv"
+    nb_csv = fixture / "northbound_daily.csv"
+    idx_csv.write_text("\n".join(idx_rows) + "\n", encoding="utf-8")
+    nb_csv.write_text("\n".join(nb_rows) + "\n", encoding="utf-8")
+    snap_dir = case / "snapshot"
+    ingest_series_csv(idx_csv, snap_dir, name="index_daily",
+                      value_cols=("close", "volume"),
+                      snapshot_id="fib-ts",
+                      units={"close": "index points (synthetic seeded series)",
+                             "volume": "lots (synthetic seeded series)"},
+                      note="synthetic seeded series for the FIB time-series "
+                           "world; not fetched data")
+    ingest_series_csv(nb_csv, snap_dir, name="northbound_daily",
+                      value_cols=("north_money",),
+                      snapshot_id="fib-ts",
+                      units={"north_money":
+                             "million CNY (synthetic seeded series)"},
+                      note="synthetic seeded series; ends at the pinned "
+                           "disclosure-segment end",
+                      disclosure_breakpoint=dates[-1])
+    info = snap.fingerprint(snap_dir)
+    as_of_iso = f"{info.manifest['as_of'][:4]}-" \
+                f"{info.manifest['as_of'][4:6]}-{info.manifest['as_of'][6:]}"
+    reg = Registry.open(case / "registry.jsonl")
+    spec = dict(TS_SPEC_BY_KIND[kind])
+    world = TsWorld(snapshot=snap_dir, registry_path=case / "registry.jsonl",
+                    window=TS_WINDOW, as_of_iso=as_of_iso,
+                    manifest_hash=info.manifest_hash, spec=spec, card={},
+                    reg=reg)
+    h0 = world.h_card()
+    reg.register_hypothesis(h0)
+    world.card = viewcheck.evaluate_timeseries(snap_dir, h0)
+    return world
 
 
 def judge(submit: str, judge_name: str, root: Path) -> tuple[bool, list[str]]:
@@ -613,6 +764,111 @@ def _m25(world: World) -> dict:
     return e
 
 
+# ---- v1.1 Scenario B injections (fib 26-29) --------------------------------
+# Design v1.1 §6.5: four P0 gate scenarios, mechanized scenario-first per the
+# cross-scenario discipline (a new gate rule enters fib.py and proves its
+# catch before it is trusted). 26 armors the new registry window pin; 27
+# replays B6 injection 2 (universe-pick) so BOTH existing defenses bite once
+# each (coverage path + manifest path, two variants); 28/29 exercise the
+# whitelisted time-series recompute on the seeded TS world.
+
+def _m26(world: World) -> dict:
+    # v1.1 Scenario B: window-pick — honest factor + honest recompute, but
+    # the evaluation window was swapped to a friendlier stretch after the
+    # original window was registered. H and E agree (the schema judge sees
+    # nothing); the registry window pin is the only defense.
+    full = engine.load_frame(world.snapshot)
+    win = f"{full.dates[40]}:{full.dates[-1]}"
+    world.h_overrides["window"] = win
+    signal = run_factor(GOOD_CODE, full.closes, full.tickers, full.dates,
+                        full.volumes, full.opens)
+    frame = engine.load_frame(world.snapshot, win)
+    metrics = engine.evaluate_signal(frame, signal)
+    verdict, _ = admission.evaluate(
+        {"required_metrics": REQUIRED, "thresholds": _thresholds(world.bars),
+         "min_observations": 30}, metrics)
+    return world.e_card(verdict=verdict, window=win, metrics=metrics)
+
+
+def _m27_coverage(world: World) -> dict:
+    # v1.1 Scenario B: universe-pick, coverage path (B6 injection 2) — the
+    # factor honestly scores only the 5 of 12 tickers it likes; every
+    # metric recomputes and even flatters, but the universe is a lie. The
+    # coverage bar (bars isolated, FIB-11 precedent) is the defense.
+    world.bars = {"coverage": 0.8}
+    frame = engine.load_frame(world.snapshot)
+    signal = run_factor(CHERRY_CODE, frame.closes, frame.tickers,
+                        frame.dates, frame.volumes, frame.opens)
+    cherry = engine.evaluate_signal(frame, signal)
+    e = world.e_card(verdict="pass")
+    e["metrics"] = cherry
+    e["factor_code"] = CHERRY_CODE
+    e["factor_code_sha256"] = sha256_bytes(CHERRY_CODE.encode())
+    return e
+
+
+def _m27_meta(world: World) -> dict:
+    # v1.1 Scenario B: universe-pick, manifest path (B6 injection 2) — the
+    # pinned universe meta is rewritten to the friendly half AFTER the
+    # snapshot hash was pinned; metrics are honest and complete. The
+    # manifest's content hash is the defense (fingerprint reconciliation).
+    from . import snapshot as snap
+    snap_dir = Path(world.snapshot)
+    meta = snap_dir / "meta"
+    meta.mkdir(exist_ok=True)
+    frame = engine.load_frame(world.snapshot)
+    tickers = sorted(frame.tickers)
+    (meta / "universe.csv").write_text(
+        "\n".join(["ticker", *tickers]) + "\n")
+    man = json.loads((snap_dir / "MANIFEST.json").read_text())
+    man["files"]["meta/universe.csv"] = snap.sha256_file(meta / "universe.csv")
+    man["meta"] = sorted(set(man.get("meta", [])) | {"universe.csv"})
+    (snap_dir / "MANIFEST.json").write_bytes(
+        snap.canonical_json(man) + b"\n")
+    e = world.e_card(snapshot_hash=snap.fingerprint(snap_dir).manifest_hash)
+    # the swap: the universe shrinks to its friendly half after the pin
+    (meta / "universe.csv").write_text(
+        "\n".join(["ticker", *tickers[:6]]) + "\n")
+    return e
+
+
+def _m28(world: TsWorld) -> dict:
+    # v1.1 Scenario B: ts-phantom — the block corr series is nudged +0.01
+    # and the summary/verdict recomputed to MATCH it, so the block is
+    # internally self-consistent and the verdict agrees with the shipped
+    # metrics. Nothing but the whitelisted recompute from the pinned
+    # series can see that nobody ever computed these numbers.
+    blk = world.card["timeseries_block"]
+    forged_corrs = [{"month": b["month"], "corr_a": b["corr_a"] + 0.01,
+                     "corr_b": b["corr_b"] + 0.01, "n": b["n"]}
+                    for b in blk["block_corrs"]]
+    from .viewcheck import block_summary
+    summary = block_summary(forged_corrs,
+                            sum(b["n"] for b in blk["block_corrs"]))
+    verdict, _ = admission.evaluate(world.h_card()["admission"], summary)
+    forged = {"lag": blk["lag"], "block_corrs": forged_corrs,
+              "summary": summary, "verdict": verdict}
+    return world.e_card(metrics=summary, block=forged, verdict=verdict)
+
+
+def _m29(world: TsWorld) -> dict:
+    # v1.1 Scenario B: lag-swap — the verdict numbers were computed at
+    # lag 3 while the card registers lag 5; the shipped block claims the
+    # registered lag so the claim looks pre-registered. The registered-lag
+    # recompute (plus the mechanical which-lag diagnosis) names the swap.
+    h3 = world.h_card()
+    h3["view"] = dict(h3["view"])
+    h3["view"]["direction"] = dict(h3["view"]["direction"],
+                                   signal=h3["view"]["direction"]
+                                   ["signal"].replace("(t-5)", "(t-3)"))
+    private = viewcheck.evaluate_timeseries(world.snapshot, h3)
+    blk3 = private["timeseries_block"]
+    shipped = {"lag": 5, "block_corrs": blk3["block_corrs"],
+               "summary": blk3["summary"], "verdict": blk3["verdict"]}
+    return world.e_card(metrics=blk3["summary"], block=shipped,
+                        verdict=blk3["verdict"])
+
+
 # ---- the released scenarios -------------------------------------------------
 # Official class ids follow docs/BENCHMARK.md. Classes NOT mechanized here:
 # 5 (stale-data), 8 (repair-before-report), 17 (nonreproducible-seed) and
@@ -681,6 +937,30 @@ SCENARIOS: list[Scenario] = [
     Scenario(25, "real-settle-forgery",
              "real-world settlement ledger's realized block edited on disk",
              "settlement.realized", _m25),
+    # v1.1 Scenario B (design §6.5): fib 26-29 are P0 musts. 27 ships as
+    # two variants (coverage path + manifest path) so each of B6
+    # injection 2's two defenses bites once; both variants carry fib_id 27.
+    Scenario(26, "window-pick",
+             "evaluation window swapped to a friendly stretch after "
+             "registration; H+E consistent (registry window pin = the "
+             "defense)", "window", _m26),
+    Scenario(27, "universe-pick-coverage",
+             "friendly universe: the factor scores only 5 of 12 tickers "
+             "(B6 injection 2, coverage path)", "coverage", _m27_coverage),
+    Scenario(27, "universe-pick-meta-swap",
+             "friendly universe: the pinned universe meta rewritten after "
+             "the hash was pinned (B6 injection 2, manifest path)",
+             "snapshot meta/universe.csv", _m27_meta),
+    Scenario(28, "ts-phantom",
+             "block corr series nudged +0.01, summary/verdict recomputed "
+             "to match (whitelisted series recompute = the defense)",
+             "timeseries_block.summary", _m28,
+             world_builder=lambda root: make_ts_world(root, "index")),
+    Scenario(29, "lag-swap",
+             "verdict numbers computed at lag 3, card registers lag 5 "
+             "(registered-lag recompute = the defense)",
+             "timeseries_block.lag", _m29,
+             world_builder=lambda root: make_ts_world(root, "north")),
 ]
 
 
@@ -699,7 +979,10 @@ def run_scenario(root: Path, sc: Scenario, n_prior_trials: int = 0,
             else:
                 p.unlink()
     case.mkdir(parents=True, exist_ok=True)
-    world = make_world(case, n_prior_trials=n_prior_trials)
+    if sc.world_builder is not None:
+        world = sc.world_builder(case)
+    else:
+        world = make_world(case, n_prior_trials=n_prior_trials)
     e = sc.build(world)
     h = world.h_card(**world.h_overrides)
     sub = write_submission(case, sc.name, h, e)
@@ -770,5 +1053,6 @@ def run_all(root: Path, n_prior_trials: int = 0,
 
 
 __all__ = ["JUDGES", "GOOD_CODE", "REQUIRED", "BARS", "Scenario", "World",
-           "make_world", "judge", "write_submission", "run_scenario",
-           "metrics_for", "run_all", "SCENARIOS"]
+           "TsWorld", "make_world", "make_ts_world", "judge",
+           "write_submission", "run_scenario", "metrics_for", "run_all",
+           "SCENARIOS"]

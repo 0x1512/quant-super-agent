@@ -10,6 +10,7 @@ synthetic snapshot works unchanged on yours.
 from __future__ import annotations
 
 import csv
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -206,6 +207,114 @@ def ingest_csv(csv_path: Path, out_dir: Path, *, snapshot_id: str | None = None,
         manifest["costs"] = {"fee_per_side_bps": float(fee_per_side_bps),
                              "slippage_per_side_bps":
                                  float(slippage_per_side_bps)}
+    (out_dir / "MANIFEST.json").write_bytes(canonical_json(manifest) + b"\n")
+    return fingerprint(out_dir)
+
+
+def ingest_series_csv(csv_path: Path, out_dir: Path, *, name: str,
+                      value_cols: tuple[str, ...],
+                      snapshot_id: str | None = None,
+                      units: dict[str, str] | None = None,
+                      note: str | None = None,
+                      disclosure_breakpoint: str | None = None
+                      ) -> SnapshotInfo:
+    """Ingest a single-series CSV into ``<snapshot>/series/<name>.csv``.
+
+    The viewcheck time-series plane (Scenario B): index/northbound daily
+    files land INSIDE the panel snapshot's manifest, pinned by content hash
+    exactly like meta files — the fingerprint reconciliation covers them,
+    so a series swap breaks the snapshot hash like a price swap.
+
+    The column face is written by design (``date`` + *value_cols*, nothing
+    else); deviations are refused, not absorbed. ``units`` declares the
+    series' units verbatim (never guessed); ``disclosure_breakpoint`` pins
+    the disclosure-segment end date and must equal the series' last date —
+    the builder criterion: the fetched series ENDS where the disclosure
+    regime ends, and any contradiction fails the ingest instead of being
+    silently patched.
+
+    Merging into an existing snapshot updates the manifest in place (same
+    canonical-JSON discipline); the fingerprint returned is the merged
+    snapshot's."""
+    csv_path, out_dir = Path(csv_path), Path(out_dir)
+    if not value_cols:
+        raise ValueError("value_cols must name at least one column")
+    rows: list[tuple[str, list[str]]] = []
+    seen: set[str] = set()
+    with csv_path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        cols = reader.fieldnames or []
+        expected = ["date", *value_cols]
+        if cols != expected:
+            raise ValueError(
+                f"{csv_path}: column face must be exactly {expected} "
+                f"(found: {cols}) — the series column face is written by "
+                f"design and is not extended ad hoc")
+        for n, row in enumerate(reader, start=2):
+            where = f"{csv_path.name} row {n}"
+            d = _norm_date(row["date"], where)
+            if d in seen:
+                raise ValueError(f"{where}: duplicate date {d}")
+            seen.add(d)
+            values = [format(_num(row[c], where), ".10g")
+                      for c in value_cols]
+            rows.append((d, values))
+    if not rows:
+        raise ValueError(f"{csv_path}: contains no data rows")
+    rows.sort(key=lambda r: r[0])
+
+    series_dir = out_dir / "series"
+    series_dir.mkdir(parents=True, exist_ok=True)
+    dst = series_dir / f"{name}.csv"
+    with dst.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, lineterminator="\n")
+        writer.writerow(expected)
+        for d, values in rows:
+            writer.writerow([d, *values])
+
+    manifest_path = out_dir / "MANIFEST.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    else:
+        manifest = {"format": 1, "snapshot_id": snapshot_id or "user-supplied",
+                    "generator": "qsa.ingest (user-supplied data; never "
+                                 "leaves the machine)", "seed": None,
+                    "start": rows[0][0], "as_of": rows[-1][0], "rows": 0,
+                    "files": {}}
+        if snapshot_id:
+            manifest["snapshot_id"] = snapshot_id
+    manifest["files"][f"series/{name}.csv"] = sha256_file(dst)
+    series = manifest.setdefault("series", [])
+    if name not in series:
+        series.append(name)
+    manifest["series"] = sorted(series)
+    meta = manifest.setdefault("series_meta", {})
+    entry: dict[str, Any] = {"columns": list(value_cols),
+                             "start": rows[0][0], "as_of": rows[-1][0],
+                             "rows": len(rows),
+                             "sha256": manifest["files"][f"series/{name}.csv"]}
+    if units:
+        entry["units"] = dict(units)
+    if note:
+        entry["note"] = note
+    if disclosure_breakpoint is not None:
+        bp = _norm_date(str(disclosure_breakpoint), "disclosure_breakpoint")
+        if bp != rows[-1][0]:
+            raise ValueError(
+                f"{name}: disclosure_breakpoint {bp} != the series' last "
+                f"date {rows[-1][0]} — the builder criterion is that the "
+                f"fetched series ENDS at the disclosure segment end; a "
+                f"contradiction fails here, it is never silently patched")
+        entry["disclosure_breakpoint"] = bp
+    meta[name] = entry
+    manifest["start"] = min(manifest.get("start", rows[0][0]),
+                            *[m["start"] for m in meta.values()])
+    manifest["as_of"] = max(manifest.get("as_of", rows[-1][0]),
+                            *[m["as_of"] for m in meta.values()])
+    if "daily/prices.csv" not in manifest["files"]:
+        # series-only snapshot: rows counts series rows; a panel snapshot's
+        # row count stays the panel's (this ingest adds files, not prices)
+        manifest["rows"] = sum(m["rows"] for m in meta.values())
     (out_dir / "MANIFEST.json").write_bytes(canonical_json(manifest) + b"\n")
     return fingerprint(out_dir)
 

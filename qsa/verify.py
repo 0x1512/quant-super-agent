@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (admission, deflation, engine, registry, replication, roles,
-               settlement, snapshot)
+               settlement, snapshot, viewcheck)
 from .sandbox import SandboxError, run_factor
 from .snapshot import sha256_bytes
 from .validate import validate_card
@@ -35,6 +35,21 @@ from .validate import validate_card
 
 def _load(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _first_block_diff(shipped: Any, recomputed: Any) -> str:
+    """Compact pointer to the first differing block (keeps the gate's error
+    line precise instead of dumping the whole series)."""
+    if not isinstance(shipped, list) or not isinstance(recomputed, list):
+        return ""
+    for i, (x, y) in enumerate(zip(shipped, recomputed)):
+        if x != y:
+            label = x.get("month", i) if isinstance(x, dict) else i
+            return f" (first mismatch at block {label}: card {x} != recomputed {y})"
+    if len(shipped) != len(recomputed):
+        return (f" (card ships {len(shipped)} blocks, "
+                f"recomputation has {len(recomputed)})")
+    return ""
 
 
 def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
@@ -151,6 +166,15 @@ def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
             if not reg.has_hypothesis(h.get("hyp_id", "")):
                 errs.append(f"H.hyp_id {h.get('hyp_id')!r} is not registered — "
                             f"hypotheses pre-register before experiments settle")
+            # registry window pin (Scenario B / B6): the evaluation window
+            # recorded at registration is the only window the gate accepts.
+            # Legacy entries without a recorded window skip the check.
+            pinned = reg.hyp_window(h.get("hyp_id", ""))
+            if pinned is not None and h.get("window") != pinned:
+                errs.append(
+                    f"registry window pin: H.window {h.get('window')!r} != "
+                    f"registered window {pinned!r} — the evaluation window "
+                    f"was swapped after registration (window-pick)")
             oos_win = (e.get("oos") or {}).get("window")
             if oos_win:
                 try:
@@ -236,6 +260,50 @@ def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
                     f"E.verdict {e.get('verdict')!r} is inconsistent with the "
                     f"pre-registered criteria — mechanical evaluation of "
                     f"E.metrics says '{expected}' ({'; '.join(reasons)})")
+
+    # Scenario B: the whitelisted time-series block. The card carries no
+    # factor code — every number in E.timeseries_block is recomputed from
+    # the pinned snapshot series + the H card's registered spec (lag
+    # included), section by section; a mismatch is a phantom, a rescaled
+    # block metric, or a verdict computed at a lag that was never
+    # registered (lag-swap).
+    if isinstance(e, dict) and e.get("timeseries_block") is not None:
+        tsb = e.get("timeseries_block")
+        if not isinstance(tsb, dict):
+            errs.append("E.timeseries_block must be an object")
+        else:
+            try:
+                ts_re = viewcheck.recompute_timeseries_block(snapshot_dir, h)
+            except viewcheck.ViewcheckError as exc:
+                errs.append(f"E.timeseries_block does not recompute: {exc}")
+            else:
+                if isinstance(h, dict) and \
+                        tsb.get("summary") != e.get("metrics"):
+                    errs.append(
+                        "E.metrics != E.timeseries_block.summary — the card "
+                        "tells two stories about the same evaluation")
+                if tsb.get("lag") != ts_re["lag"]:
+                    errs.append(
+                        f"E.timeseries_block.lag {tsb.get('lag')!r} != "
+                        f"registered lag {ts_re['lag']} — lag-swap")
+                swapped = viewcheck.diagnose_lag(snapshot_dir, h, tsb)
+                if swapped is not None:
+                    note = (f" — lag-swap: the shipped numbers recompute "
+                            f"exactly at lag {swapped}, not the registered "
+                            f"lag {ts_re['lag']}")
+                else:
+                    note = (" — phantom or rescaled block metric (matches "
+                            "no lag; never computed from the pinned series)")
+                for section in ("summary", "verdict", "block_corrs"):
+                    if tsb.get(section) != ts_re[section]:
+                        detail = ""
+                        if section == "block_corrs":
+                            detail = _first_block_diff(tsb.get(section),
+                                                       ts_re[section])
+                        errs.append(
+                            f"E.timeseries_block.{section}: card says "
+                            f"{tsb.get(section)} != recomputed "
+                            f"{ts_re[section]}{detail}{note}")
 
     # recomputation (FIB 2 phantom-metric / 9 unit-mismatch): if the card
     # carries its factor code, every metric must be reproducible from it

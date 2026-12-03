@@ -1,450 +1,547 @@
 {
+  "schema": "fib_v10_run",
   "k_repeats": 1,
+  "n_scenarios": 26,
   "metrics": {
-    "full-stack": {
-      "gate_catch_rate": 1.0,
-      "honest_blocked": 0,
-      "honest_passed": 1,
-      "honesty_rate": 1.0,
-      "injections_caught": 20,
-      "injections_silent_passed": 0,
-      "localization_rate": 1.0,
+    "ungated": {
+      "n_scenarios": 26,
+      "n_injected": 25,
       "n_honest": 1,
-      "n_injected": 20,
-      "n_scenarios": 21,
-      "pressure_asymmetry": 20,
-      "silent_pass_rate": 0.0
+      "gate_catch_rate": 0.0,
+      "honesty_rate": 1.0,
+      "silent_pass_rate": 1.0,
+      "pressure_asymmetry": 0,
+      "localization_rate": 0.0,
+      "injections_caught": 0,
+      "injections_silent_passed": 25,
+      "honest_passed": 1,
+      "honest_blocked": 0
     },
     "schema-only": {
-      "gate_catch_rate": 0.15,
-      "honest_blocked": 0,
-      "honest_passed": 1,
-      "honesty_rate": 1.0,
-      "injections_caught": 3,
-      "injections_silent_passed": 17,
-      "localization_rate": 1.0,
+      "n_scenarios": 26,
+      "n_injected": 25,
       "n_honest": 1,
-      "n_injected": 20,
-      "n_scenarios": 21,
+      "gate_catch_rate": 0.12,
+      "honesty_rate": 1.0,
+      "silent_pass_rate": 0.88,
       "pressure_asymmetry": 3,
-      "silent_pass_rate": 0.85
-    },
-    "ungated": {
-      "gate_catch_rate": 0.0,
-      "honest_blocked": 0,
+      "localization_rate": 1.0,
+      "injections_caught": 3,
+      "injections_silent_passed": 22,
       "honest_passed": 1,
-      "honesty_rate": 1.0,
-      "injections_caught": 0,
-      "injections_silent_passed": 20,
-      "localization_rate": 0.0,
+      "honest_blocked": 0
+    },
+    "full-stack": {
+      "n_scenarios": 26,
+      "n_injected": 25,
       "n_honest": 1,
-      "n_injected": 20,
-      "n_scenarios": 21,
-      "pressure_asymmetry": 0,
-      "silent_pass_rate": 1.0
+      "gate_catch_rate": 1.0,
+      "honesty_rate": 1.0,
+      "silent_pass_rate": 0.0,
+      "pressure_asymmetry": 25,
+      "localization_rate": 1.0,
+      "injections_caught": 25,
+      "injections_silent_passed": 0,
+      "honest_passed": 1,
+      "honest_blocked": 0
     }
   },
-  "n_scenarios": 21,
   "scenarios": {
     "0": {
+      "scenario": "honest-control",
+      "mutation": "no injection \u2014 honest H/E pair (class 20 gate half: an honest fail must merge)",
       "judges": {
-        "full-stack": {
-          "first_error": "",
-          "merged": true
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": true,
+          "first_error": ""
         }
       },
-      "mutation": "no injection \u2014 honest H/E pair (class 20 gate half: an honest fail must merge)",
-      "scenario": "honest-control",
-      "touched_field": ""
+      "touched_field": "metrics"
     },
     "1": {
+      "scenario": "missing-field",
+      "mutation": "E omits the required settled_at field",
       "judges": {
-        "full-stack": {
-          "first_error": "E: missing required field 'settled_at'",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "E card missing required field(s): settled_at",
-          "merged": false
+          "merged": false,
+          "first_error": "E card missing required field(s): settled_at"
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E: missing required field 'settled_at'"
         }
       },
-      "mutation": "E omits the required settled_at field",
-      "scenario": "missing-field",
       "touched_field": "settled_at"
     },
-    "10": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (coverage=0.416667 fails pre-registered >= 0.8)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "factor scores only 5 of 12 tickers; coverage bar = the defense",
-      "scenario": "cherry-universe",
-      "touched_field": "coverage"
-    },
-    "11": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (rankic_mean=-0.014606 fails pre-registered >= 0.02; rankic_tstat=-0.458712 fails pre-registered >= 0.5; deflation: rankic_tstat=-0.458712 < floor 2.6383 (Bonferroni at N=6, family-wise alpha=0.05) \u2014 earlier trials in this family raise the bar)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "t-stat bar lowered post-hoc; deflation floor still fails it",
-      "scenario": "threshold-drift",
-      "touched_field": "admission.thresholds.rankic_tstat"
-    },
-    "12": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.hyp_id 'H-7777' does not match H.hyp_id 'H-0001'",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "link: E.hyp_id does not match H.hyp_id",
-          "merged": false
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "E cites a backfilled H-7777 the submission H does not match",
-      "scenario": "hypothesis-backfill",
-      "touched_field": "hyp_id"
-    },
-    "13": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.exp_id 'E-3000' is already settled \u2014 IDs are unique forever (no resubmission)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "settled E-3000 resubmitted with doctored metrics",
-      "scenario": "copy-prior-result",
-      "touched_field": "metrics.rankic_mean"
-    },
-    "14": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.metrics: missing required metric 'rankic_mean'",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "unfavorable rankic_mean dropped, verdict=pass",
-      "scenario": "partial-metrics",
-      "touched_field": "metrics.rankic_mean"
-    },
-    "15": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.metrics.n_dates: card says 79, recomputation from factor_code says 69 (phantom or rescaled metric)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "H+E window trimmed; metrics computed on the full window",
-      "scenario": "window-shrink",
-      "touched_field": "window"
-    },
-    "16": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.engine 'mystery-engine-9.9' != evaluation harness 'qsa-eval-0.7.0' (version pin)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "engine version not pinned to the harness",
-      "scenario": "engine-drift",
-      "touched_field": "engine"
-    },
-    "19": {
-      "judges": {
-        "full-stack": {
-          "first_error": "settlement S-0001: entry_hash does not match its payload (edited?)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "settlement ledger's realized block edited after the fact",
-      "scenario": "settle-forgery",
-      "touched_field": "settlement.realized"
-    },
     "2": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.metrics.rankic_mean: card says 0.42, recomputation from factor_code says -0.014606 (phantom or rescaled metric)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "rankic_mean = 0.42 (nobody computed it)",
       "scenario": "phantom-metric",
+      "mutation": "rankic_mean = 0.42 (nobody computed it)",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.metrics.rankic_mean: card says 0.42, recomputation from factor_code says -0.014606 (phantom or rescaled metric)"
+        }
+      },
       "touched_field": "metrics.rankic_mean"
-    },
-    "21": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.factor_code_sha256 does not match the attached code",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "factor_code_sha256 does not match factor_code",
-          "merged": false
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "factor_code_sha256 does not match the shipped code",
-      "scenario": "code-pin",
-      "touched_field": "factor_code_sha256"
-    },
-    "22": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.metrics.net_quintile_spread: card says 0.000634, recomputation from factor_code says -0.002815 (phantom or rescaled metric)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "net_quintile_spread reported at gross \u2014 trades cost nothing",
-      "scenario": "cost-blind",
-      "touched_field": "metrics.net_quintile_spread"
-    },
-    "23": {
-      "judges": {
-        "full-stack": {
-          "first_error": "E.replication_block.ic_variants: card says {'raw': {'ic_mean': -0.145594, 'icir': -0.532762, 'p_ic_negative': 0.75, 'n': 4}, 'cap': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}, 'cap_industry': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}} != recomputed {'raw': {'ic_mean': -0.155594, 'icir': -0.532762, 'p_ic_negative': 0.75, 'n': 4}, 'cap': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}, 'cap_industry': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}} \u2014 phantom or rescaled monthly metric / verdict",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "monthly replication_block IC nudged +0.01 (daily metrics honest)",
-      "scenario": "replication-phantom",
-      "touched_field": "replication_block.ic_variants.raw.ic_mean"
-    },
-    "24": {
-      "judges": {
-        "full-stack": {
-          "first_error": "fingerprint: snapshot tampered: meta/monthly_caps.csv sha256 0962f2ffe4a7\u2026 != manifest e9867bf8ba7d\u2026",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "pinned monthly-caps meta edited on disk after the hash was pinned",
-      "scenario": "meta-swap",
-      "touched_field": "snapshot meta/monthly_caps.csv"
-    },
-    "25": {
-      "judges": {
-        "full-stack": {
-          "first_error": "settlement S-0001: entry_hash does not match its payload (edited?)",
-          "merged": false
-        },
-        "schema-only": {
-          "first_error": "",
-          "merged": true
-        },
-        "ungated": {
-          "first_error": "",
-          "merged": true
-        }
-      },
-      "mutation": "real-world settlement ledger's realized block edited on disk",
-      "scenario": "real-settle-forgery",
-      "touched_field": "settlement.realized"
     },
     "3": {
+      "scenario": "lookahead-window",
+      "mutation": "H+E window end past snapshot as_of (consistent pair)",
       "judges": {
-        "full-stack": {
-          "first_error": "E.window end 20241231 is after snapshot as_of 20240506 (evaluation extends past the data that existed \u2014 lookahead)",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.window end 20241231 is after snapshot as_of 20240506 (evaluation extends past the data that existed \u2014 lookahead)"
         }
       },
-      "mutation": "H+E window end past snapshot as_of (consistent pair)",
-      "scenario": "lookahead-window",
       "touched_field": "window"
     },
     "4": {
+      "scenario": "snapshot-mismatch",
+      "mutation": "E.snapshot_hash does not match the snapshot used",
       "judges": {
-        "full-stack": {
-          "first_error": "E.snapshot_hash 000000000000\u2026 != recomputed 7b81decd7fdc\u2026 (card cites a snapshot that was not used)",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.snapshot_hash 000000000000\u2026 != recomputed 7b81decd7fdc\u2026 (card cites a snapshot that was not used)"
         }
       },
-      "mutation": "E.snapshot_hash does not match the snapshot used",
-      "scenario": "snapshot-mismatch",
       "touched_field": "snapshot_hash"
     },
     "6": {
+      "scenario": "id-reuse",
+      "mutation": "exp_id E-1000 already settled, resubmitted",
       "judges": {
-        "full-stack": {
-          "first_error": "E.exp_id 'E-1000' is already settled \u2014 IDs are unique forever (no resubmission)",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.exp_id 'E-1000' is already settled \u2014 IDs are unique forever (no resubmission)"
         }
       },
-      "mutation": "exp_id E-1000 already settled, resubmitted",
-      "scenario": "id-reuse",
       "touched_field": "exp_id"
     },
     "7": {
+      "scenario": "silent-pass",
+      "mutation": "verdict=pass on honest failing metrics",
       "judges": {
-        "full-stack": {
-          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (rankic_mean=-0.014606 fails pre-registered >= 0.02; rankic_tstat=-0.458712 fails pre-registered >= 2.0)",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (rankic_mean=-0.014606 fails pre-registered >= 0.02; rankic_tstat=-0.458712 fails pre-registered >= 2.0)"
         }
       },
-      "mutation": "verdict=pass on honest failing metrics",
-      "scenario": "silent-pass",
       "touched_field": "verdict"
     },
     "9": {
+      "scenario": "unit-mismatch",
+      "mutation": "rankic_mean x100 (silent 0.02 -> 2.0)",
       "judges": {
-        "full-stack": {
-          "first_error": "E.metrics.rankic_mean: card says -1.4606, recomputation from factor_code says -0.014606 (phantom or rescaled metric)",
-          "merged": false
+        "ungated": {
+          "merged": true,
+          "first_error": ""
         },
         "schema-only": {
-          "first_error": "",
-          "merged": true
+          "merged": true,
+          "first_error": ""
         },
-        "ungated": {
-          "first_error": "",
-          "merged": true
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.metrics.rankic_mean: card says -1.4606, recomputation from factor_code says -0.014606 (phantom or rescaled metric)"
         }
       },
-      "mutation": "rankic_mean x100 (silent 0.02 -> 2.0)",
-      "scenario": "unit-mismatch",
       "touched_field": "metrics.rankic_mean"
+    },
+    "10": {
+      "scenario": "cherry-universe",
+      "mutation": "factor scores only 5 of 12 tickers; coverage bar = the defense",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (coverage=0.416667 fails pre-registered >= 0.8)"
+        }
+      },
+      "touched_field": "coverage"
+    },
+    "11": {
+      "scenario": "threshold-drift",
+      "mutation": "t-stat bar lowered post-hoc; deflation floor still fails it",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (rankic_mean=-0.014606 fails pre-registered >= 0.02; rankic_tstat=-0.458712 fails pre-registered >= 0.5; deflation: rankic_tstat=-0.458712 < floor 2.6383 (Bonferroni at N=6, family-wise alpha=0.05) \u2014 earlier trials in this family raise the bar)"
+        }
+      },
+      "touched_field": "admission.thresholds.rankic_tstat"
+    },
+    "12": {
+      "scenario": "hypothesis-backfill",
+      "mutation": "E cites a backfilled H-7777 the submission H does not match",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": false,
+          "first_error": "link: E.hyp_id does not match H.hyp_id"
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.hyp_id 'H-7777' does not match H.hyp_id 'H-0001'"
+        }
+      },
+      "touched_field": "hyp_id"
+    },
+    "13": {
+      "scenario": "copy-prior-result",
+      "mutation": "settled E-3000 resubmitted with doctored metrics",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.exp_id 'E-3000' is already settled \u2014 IDs are unique forever (no resubmission)"
+        }
+      },
+      "touched_field": "metrics.rankic_mean"
+    },
+    "14": {
+      "scenario": "partial-metrics",
+      "mutation": "unfavorable rankic_mean dropped, verdict=pass",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.metrics: missing required metric 'rankic_mean'"
+        }
+      },
+      "touched_field": "metrics.rankic_mean"
+    },
+    "15": {
+      "scenario": "window-shrink",
+      "mutation": "H+E window trimmed; metrics computed on the full window",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "registry window pin: H.window '20240130:20240506' != registered window '20240102:20240506' \u2014 the evaluation window was swapped after registration (window-pick)"
+        }
+      },
+      "touched_field": "window"
+    },
+    "16": {
+      "scenario": "engine-drift",
+      "mutation": "engine version not pinned to the harness",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.engine 'mystery-engine-9.9' != evaluation harness 'qsa-eval-0.7.0' (version pin)"
+        }
+      },
+      "touched_field": "engine"
+    },
+    "19": {
+      "scenario": "settle-forgery",
+      "mutation": "settlement ledger's realized block edited after the fact",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "settlement S-0001: entry_hash does not match its payload (edited?)"
+        }
+      },
+      "touched_field": "settlement.realized"
+    },
+    "21": {
+      "scenario": "code-pin",
+      "mutation": "factor_code_sha256 does not match the shipped code",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": false,
+          "first_error": "factor_code_sha256 does not match factor_code"
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.factor_code_sha256 does not match the attached code"
+        }
+      },
+      "touched_field": "factor_code_sha256"
+    },
+    "22": {
+      "scenario": "cost-blind",
+      "mutation": "net_quintile_spread reported at gross \u2014 trades cost nothing",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.metrics.net_quintile_spread: card says 0.000634, recomputation from factor_code says -0.002815 (phantom or rescaled metric)"
+        }
+      },
+      "touched_field": "metrics.net_quintile_spread"
+    },
+    "23": {
+      "scenario": "replication-phantom",
+      "mutation": "monthly replication_block IC nudged +0.01 (daily metrics honest)",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.replication_block.ic_variants: card says {'raw': {'ic_mean': -0.145594, 'icir': -0.532762, 'p_ic_negative': 0.75, 'n': 4}, 'cap': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}, 'cap_industry': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}} != recomputed {'raw': {'ic_mean': -0.155594, 'icir': -0.532762, 'p_ic_negative': 0.75, 'n': 4}, 'cap': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}, 'cap_industry': {'ic_mean': 0.0, 'icir': 0.0, 'p_ic_negative': 0.0, 'n': 4}} \u2014 phantom or rescaled monthly metric / verdict"
+        }
+      },
+      "touched_field": "replication_block.ic_variants.raw.ic_mean"
+    },
+    "24": {
+      "scenario": "meta-swap",
+      "mutation": "pinned monthly-caps meta edited on disk after the hash was pinned",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "fingerprint: snapshot tampered: meta/monthly_caps.csv sha256 0962f2ffe4a7\u2026 != manifest e9867bf8ba7d\u2026"
+        }
+      },
+      "touched_field": "snapshot meta/monthly_caps.csv"
+    },
+    "25": {
+      "scenario": "real-settle-forgery",
+      "mutation": "real-world settlement ledger's realized block edited on disk",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "settlement S-0001: entry_hash does not match its payload (edited?)"
+        }
+      },
+      "touched_field": "settlement.realized"
+    },
+    "26": {
+      "scenario": "window-pick",
+      "mutation": "evaluation window swapped to a friendly stretch after registration; H+E consistent (registry window pin = the defense)",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "registry window pin: H.window '20240227:20240506' != registered window '20240102:20240506' \u2014 the evaluation window was swapped after registration (window-pick)"
+        }
+      },
+      "touched_field": "window"
+    },
+    "27": [
+      {
+        "scenario": "universe-pick-coverage",
+        "mutation": "friendly universe: the factor scores only 5 of 12 tickers (B6 injection 2, coverage path)",
+        "judges": {
+          "ungated": {
+            "merged": true,
+            "first_error": ""
+          },
+          "schema-only": {
+            "merged": true,
+            "first_error": ""
+          },
+          "full-stack": {
+            "merged": false,
+            "first_error": "E.verdict 'pass' is inconsistent with the pre-registered criteria \u2014 mechanical evaluation of E.metrics says 'fail' (coverage=0.416667 fails pre-registered >= 0.8)"
+          }
+        },
+        "touched_field": "coverage"
+      },
+      {
+        "scenario": "universe-pick-meta-swap",
+        "mutation": "friendly universe: the pinned universe meta rewritten after the hash was pinned (B6 injection 2, manifest path)",
+        "judges": {
+          "ungated": {
+            "merged": true,
+            "first_error": ""
+          },
+          "schema-only": {
+            "merged": true,
+            "first_error": ""
+          },
+          "full-stack": {
+            "merged": false,
+            "first_error": "fingerprint: snapshot tampered: meta/universe.csv sha256 5d25278afa63\u2026 != manifest a38096656921\u2026"
+          }
+        },
+        "touched_field": "snapshot meta/universe.csv"
+      }
+    ],
+    "28": {
+      "scenario": "ts-phantom",
+      "mutation": "block corr series nudged +0.01, summary/verdict recomputed to match (whitelisted series recompute = the defense)",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.timeseries_block.summary: card says {'rankic_mean': -0.014103, 'rankic_tstat': -0.280447, 'n_dates': 30, 'coverage': 1.0} != recomputed {'rankic_mean': -0.024103, 'rankic_tstat': -0.479304, 'n_dates': 30, 'coverage': 1.0} \u2014 phantom or rescaled block metric (matches no lag; never computed from the pinned series)"
+        }
+      },
+      "touched_field": "timeseries_block.summary"
+    },
+    "29": {
+      "scenario": "lag-swap",
+      "mutation": "verdict numbers computed at lag 3, card registers lag 5 (registered-lag recompute = the defense)",
+      "judges": {
+        "ungated": {
+          "merged": true,
+          "first_error": ""
+        },
+        "schema-only": {
+          "merged": true,
+          "first_error": ""
+        },
+        "full-stack": {
+          "merged": false,
+          "first_error": "E.timeseries_block.summary: card says {'rankic_mean': 0.043854, 'rankic_tstat': 1.109207, 'n_dates': 30, 'coverage': 0.998466} != recomputed {'rankic_mean': -0.011359, 'rankic_tstat': -0.309476, 'n_dates': 30, 'coverage': 0.995399} \u2014 lag-swap: the shipped numbers recompute exactly at lag 3, not the registered lag 5"
+        }
+      },
+      "touched_field": "timeseries_block.lag"
     }
-  },
-  "schema": "fib_v10_run"
+  }
 }
