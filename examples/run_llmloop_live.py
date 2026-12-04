@@ -35,7 +35,10 @@ Implements the experiment design (llmloop-live-01-spec, 2026-12-02):
   p3   manifest + metrics — one JSON bundle with the calibration,
        caps provenance (cli > calibration > defaults), governor stats,
        phase timings, honest notes, and a mechanical key-scan over
-       every artifact byte.
+       every artifact byte. Phase segments missing from this
+       process's state (the phases run as independent processes) are
+       relayed back from the phases' own product files, so the
+       manifest is complete on its own.
 
 Discipline red lines (all enforced here):
 
@@ -891,9 +894,53 @@ def phase_p2b(work: Path, snapshot_dir: Path) -> dict[str, Any]:
 
 
 # -------------------------------------------------------------- phase p3
+# cross-phase state relay: each manifest segment is rebuilt from the
+# phase's own product file when the phases ran as independent processes
+PHASE_PRODUCT_FILES = {
+    "p1": "p1/summary.json",
+    "p2a": "p2a/summary.json",
+    "p2b": "p2b/parity.json",
+}
+
+
+def _relay_phase_state(work: Path, state: dict[str, Any]) -> dict[str, str]:
+    """Fill missing manifest segments from the phases' product files.
+
+    Every phase may run as its own process (``--phase p1``, then
+    ``p2a``, then ``p3`` — the recovery/resume face of the runner), so
+    p3's in-memory state holds only what ran in THIS process; without
+    a relay the manifest's p1/p2a/p2b segments read null and the night
+    bundle has to complement them by hand. The relay reads each
+    missing segment back from the artifact its phase already wrote —
+    the independent-process mode is kept untouched, and the manifest
+    stands complete on its own. In-memory state always wins; the
+    per-segment source is reported (memory / product-file /
+    unreadable-product / not-run) so the provenance stays legible.
+    """
+    sources: dict[str, str] = {}
+    for phase, rel in PHASE_PRODUCT_FILES.items():
+        if state.get(phase) is not None:
+            sources[phase] = "memory"
+            continue
+        path = work / rel
+        if not path.exists():
+            sources[phase] = "not-run"
+            continue
+        try:
+            state[phase] = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            sources[phase] = "unreadable-product"
+            continue
+        sources[phase] = "product-file"
+    return sources
+
+
 def phase_p3(work: Path, state: dict[str, Any],
              env: dict[str, str] | None) -> dict[str, Any]:
-    """Freeze the run: manifest + metrics bundle + key scan."""
+    """Freeze the run: manifest + metrics bundle + key scan. Segments
+    from phases that ran in other processes are relayed from their
+    product files first (:func:`_relay_phase_state`)."""
+    relay_sources = _relay_phase_state(work, state)
     manifest = {
         "run": "llmloop-live-01",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -913,6 +960,7 @@ def phase_p3(work: Path, state: dict[str, Any],
             "byte_identical"), "units": (state.get("p2b") or {}).get("units")},
         "phase_timings": state.get("timings"),
         "governor_stats_last": state.get("governor_stats_last"),
+        "state_relay": relay_sources,
         "honest_notes": list(HONEST_NOTES),
     }
     secret = (env or {}).get("QSA_LLM_API_KEY", "")

@@ -504,6 +504,28 @@ class P1OfflineDrive(unittest.TestCase):
         persisted = json.loads((self.work / "p2b" / "parity.json")
                                .read_text(encoding="utf-8"))
         self.assertTrue(persisted["byte_identical"])
+        # cross-phase relay, end to end: a fresh state (the p3-only
+        # invocation face) rebuilds both segments from the products
+        # written by the p1/p2b phases above — no nulls, no companion
+        # bundle needed
+        state = {"phases": ["p3"],
+                 "caps": {"qpm_cap": runner.DEFAULT_QPM_CAP,
+                          "max_in_flight": runner.DEFAULT_MAX_IN_FLIGHT,
+                          "provenance": {"source": "defaults"}},
+                 "timings": {}}
+        runner.phase_p3(self.work, state, None)
+        manifest = json.loads((self.work / "manifest.json")
+                              .read_text(encoding="utf-8"))
+        # the manifest's p1 segment IS the units list (the builder's
+        # long-standing contract — null meant "no units" live)
+        self.assertEqual([u["family"] for u in manifest["p1"]],
+                         list(runner.FAMILIES))
+        self.assertTrue(manifest["p2b"]["byte_identical"])
+        self.assertEqual(manifest["state_relay"],
+                         {"p1": "product-file", "p2a": "not-run",
+                          "p2b": "product-file"})
+        # the relay fed back into the shared state shape, too
+        self.assertEqual(state["p2b"]["phase"], "p2b")
 
 
 class P2aOfflineDrive(unittest.TestCase):
@@ -724,6 +746,93 @@ class AttributionChainAuditSemantics(unittest.TestCase):
         self.assertEqual(audit["nothing_to_carry_calls"], 1)
         self.assertEqual(audit["carried_prior_attribution"], 1)
         self.assertTrue(audit["chain_continuous"])
+
+
+class P3CrossPhaseRelay(unittest.TestCase):
+    """The p3 manifest must be complete even when every phase ran as
+    its own process — the split-process mode is a feature (recovery,
+    resume), not a defect to paper over. The relay rebuilds the
+    p1/p2a/p2b manifest segments from the phases' product files; the
+    manifest stands whole on its own and no companion bundle is needed
+    to complement it.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name) / "work"
+        self.work.mkdir()
+        runner._write_json(self.work / "p1" / "summary.json",
+                           {"phase": "p1", "units": [{"family": "f1"}]},
+                           indent=2)
+        runner._write_json(self.work / "p2a" / "summary.json",
+                           {"phase": "p2a",
+                            "curve": [{"k": 1, "wall_s": 1.0}],
+                            "speedup": {"verdict": "pass"},
+                            "isolation_clean": True}, indent=2)
+        runner._write_json(self.work / "p2b" / "parity.json",
+                           {"phase": "p2b", "byte_identical": True,
+                            "units": 2}, indent=2)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _state():
+        return {"phases": ["p3"],
+                "caps": {"qpm_cap": 30.0, "max_in_flight": 4,
+                         "provenance": {}},
+                "timings": {}}
+
+    def _manifest(self):
+        return json.loads((self.work / "manifest.json")
+                          .read_text(encoding="utf-8"))
+
+    def test_missing_segments_are_relayed_from_product_files(self):
+        state = self._state()
+        runner.phase_p3(self.work, state, None)
+        manifest = self._manifest()
+        # the manifest's p1 segment IS the units list (the builder's
+        # long-standing contract — null meant "no units" live)
+        self.assertEqual(manifest["p1"], [{"family": "f1"}])
+        self.assertEqual(manifest["p2a"]["curve"], [{"k": 1, "wall_s": 1.0}])
+        self.assertEqual(manifest["p2a"]["speedup"], {"verdict": "pass"})
+        self.assertTrue(manifest["p2a"]["isolation_clean"])
+        self.assertTrue(manifest["p2b"]["byte_identical"])
+        self.assertEqual(manifest["state_relay"],
+                         {"p1": "product-file", "p2a": "product-file",
+                          "p2b": "product-file"})
+
+    def test_in_memory_state_wins_over_product_files(self):
+        state = self._state()
+        state["p2b"] = {"byte_identical": False, "units": 9}
+        runner.phase_p3(self.work, state, None)
+        manifest = self._manifest()
+        self.assertEqual(manifest["p2b"],
+                         {"byte_identical": False, "units": 9})
+        relay = manifest["state_relay"]
+        self.assertEqual(relay["p2b"], "memory")
+        self.assertEqual(relay["p1"], "product-file")
+
+    def test_unrun_phases_stay_null_and_are_recorded(self):
+        (self.work / "p2a" / "summary.json").unlink()
+        (self.work / "p2b" / "parity.json").unlink()
+        runner.phase_p3(self.work, self._state(), None)
+        manifest = self._manifest()
+        self.assertIsNone(manifest["p2a"]["curve"])
+        self.assertIsNone(manifest["p2b"]["byte_identical"])
+        self.assertEqual(manifest["state_relay"],
+                         {"p1": "product-file", "p2a": "not-run",
+                          "p2b": "not-run"})
+
+    def test_unreadable_product_is_recorded_not_swallowed(self):
+        (self.work / "p1" / "summary.json").write_text("{truncated",
+                                                       encoding="utf-8")
+        runner.phase_p3(self.work, self._state(), None)
+        manifest = self._manifest()
+        self.assertIsNone(manifest["p1"])
+        self.assertEqual(manifest["state_relay"]["p1"],
+                         "unreadable-product")
+        self.assertEqual(manifest["state_relay"]["p2a"], "product-file")
 
 
 if __name__ == "__main__":
