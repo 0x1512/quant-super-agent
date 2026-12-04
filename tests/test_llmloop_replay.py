@@ -11,7 +11,10 @@ plus the harness mechanics that make the claim honest:
   silently desync the replay;
 * tree digests must move when a byte moves;
 * the runner's offline-default gate (missing env → SystemExit);
-* the p3 key-scan red line as a mechanical check.
+* the p3 key-scan red line as a mechanical check;
+* the phase-driven live path itself (p1/p2a/p2b) driven offline with
+  the LLM face stubbed — the surface both HEAD live-run defects
+  (P0 cap NameError, _unit_metrics tuple rows) leaked through.
 
 Everything here is offline: the transcript itself is recorded from a
 ScriptedLLM mining run on the deterministic snapshot builder — no
@@ -23,8 +26,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -350,6 +355,268 @@ class P0CapDerivation(unittest.TestCase):
         was exactly these names missing from the module namespace)."""
         self.assertTrue(hasattr(runner, "DEFAULT_QPM_CAP"))
         self.assertTrue(hasattr(runner, "DEFAULT_MAX_IN_FLIGHT"))
+
+
+# ------------------------------------------------------- live-path drivers
+ENV_STUB = {"QSA_LLM_BASE_URL": "http://127.0.0.1:8787/v1",
+            "QSA_LLM_API_KEY": "", "QSA_LLM_MODEL": "gateway-model"}
+CAPS_STUB = (runner.DEFAULT_QPM_CAP, runner.DEFAULT_MAX_IN_FLIGHT,
+             {"source": "defaults"})
+
+
+class OfflineUnitLLM(ScriptedLLM):
+    """ScriptedLLM wearing GovernedFlashLLM's usage-ledger shape.
+
+    ``_unit_metrics`` reads ``llm.usage_totals`` (requests, token
+    buckets, latency) — a GovernedFlashLLM attribute the plain
+    ScriptedLLM lacks. The offline driver substitutes the network face
+    but must keep the ledger contract: a scripted answer carries no
+    usage block, so every call lands in ``unreported_calls`` — exactly
+    what the live client records when the endpoint sends no usage.
+    """
+
+    def __init__(self, responses, run_log=None):
+        super().__init__(responses, run_log)
+        self.usage_totals = {"requests": 0, "prompt_tokens": 0,
+                             "completion_tokens": 0, "total_tokens": 0,
+                             "latency_s": 0.0, "unreported_calls": 0}
+
+    def _complete(self, system, user):
+        out = super()._complete(system, user)
+        self.usage_totals["requests"] += 1
+        self.usage_totals["unreported_calls"] += 1
+        return out
+
+
+def _offline_unit_stub(responses):
+    """The P0CapDerivation pattern applied to the mining phases: the
+    network face (_run_live_unit, LLM client included) is replaced
+    ENTIRELY, while run_order, the RateGovernor, the isolation check
+    and the whole metrics chain stay the production code. Each unit
+    gets a fresh scripted queue on its own run log."""
+    def fake(env, governor, unit_dir, snapshot_dir, family, order,
+             budget, debate_rounds):
+        llm = OfflineUnitLLM(list(responses),
+                             run_log=Path(unit_dir) / "run_log.jsonl")
+        t0 = time.monotonic()
+        res = run_order(Path(unit_dir), Path(snapshot_dir), order, llm,
+                        budget=budget, family=family,
+                        debate_rounds=debate_rounds, verbose=False)
+        return {"res": res, "llm": llm, "wall": time.monotonic() - t0}
+    return fake
+
+
+class P1OfflineDrive(unittest.TestCase):
+    """Regression: the p1 live driver must run END-TO-END offline.
+
+    CI never executed the phase-driven path, and both HEAD defects the
+    live experiment exposed sat exactly there (the P0 cap-derivation
+    NameError before any unit ran; the _unit_metrics tuple-rows
+    AttributeError right after the FIRST unit finished). This drives
+    the real unit -> _unit_metrics -> summary chain for all four
+    families and asserts the product shape on disk.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.snapshot = cls.root / "snapshot"
+        build_snapshot(cls.snapshot, seed=11, tickers=8, days=60)
+        cls.work = cls.root / "work"
+        cls.work.mkdir()
+        stub = _offline_unit_stub([H_FAIL, CODE, H_FAIL, CODE])
+        with patch.object(runner, "_run_live_unit", stub):
+            cls.summary = runner.phase_p1(
+                dict(ENV_STUB), CAPS_STUB, cls.work, cls.snapshot,
+                budget=BUDGET, debate_rounds=0)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_phase_p1_drives_the_full_unit_to_summary_chain(self):
+        summary = self.summary
+        self.assertEqual(summary["phase"], "p1")
+        self.assertEqual(summary["workers"], 1)
+        self.assertEqual(summary["budget"], BUDGET)
+        self.assertFalse(summary["aborted"])
+        self.assertEqual(summary["unit_errors"], [])
+        self.assertEqual(len(summary["units"]), len(runner.FAMILIES))
+        expected_keys = {"family", "budget", "debate_rounds", "iterations",
+                         "merged", "budget_exhausted", "verdicts",
+                         "final_verdict", "admitted", "attribution_classes",
+                         "attribution_chain_audit", "sandbox_attempts",
+                         "sandbox_cleared", "sandbox_first_pass_rate",
+                         "format_failures", "blocked_stages", "requests",
+                         "tokens", "llm_latency_s", "wall_s", "run_log",
+                         "run_log_entries"}
+        for unit in summary["units"]:
+            self.assertTrue(expected_keys.issubset(unit),
+                            sorted(expected_keys - set(unit)))
+            self.assertEqual(unit["iterations"], BUDGET)
+            self.assertEqual(unit["merged"], BUDGET)
+            self.assertFalse(unit["budget_exhausted"])
+            # the unmeetable-bar fixture merges every iteration as an
+            # honest negative: trial 1 is a plain threshold_miss, but
+            # trial 2 hits the ledger's Bonferroni floor (N=2) and is
+            # classified deflation — the mechanical taxonomy at work
+            self.assertEqual(unit["attribution_classes"],
+                             ["threshold_miss", "deflation"])
+            self.assertEqual(unit["verdicts"], {"fail": BUDGET})
+            self.assertEqual(unit["requests"], 2 * BUDGET)
+            self.assertEqual(unit["tokens"]["unreported_calls"], 2 * BUDGET)
+            self.assertEqual(unit["run_log_entries"], 2 * BUDGET)
+            self.assertEqual(unit["run_log"],
+                             f"p1/unit_{unit['family']}/run_log.jsonl")
+            # iteration 2's prompt carries iteration 1's attribution
+            audit = unit["attribution_chain_audit"]
+            self.assertTrue(audit["chain_continuous"], audit)
+            self.assertEqual(audit["carried_prior_attribution"], BUDGET - 1)
+
+    def test_phase_p1_writes_the_summary_and_replay_index_artifacts(self):
+        persisted = json.loads((self.work / "p1" / "summary.json")
+                               .read_text(encoding="utf-8"))
+        self.assertEqual([u["family"] for u in persisted["units"]],
+                         list(runner.FAMILIES))
+        index = json.loads((self.work / "p1" / "units.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual([row["family"] for row in index],
+                         list(runner.FAMILIES))
+        for row in index:
+            self.assertEqual(row["order"], runner.ORDERS[row["family"]])
+            self.assertEqual(row["budget"], BUDGET)
+            self.assertTrue((self.work / row["run_log"]).exists())
+        status = (self.work / "phase_status.jsonl").read_text("utf-8")
+        self.assertEqual(status.count('"phase":"p1"'), len(runner.FAMILIES))
+
+    def test_phase_p2b_smoke_replays_the_p1_products_offline(self):
+        """The p2b phase function itself, driven offline off the p1
+        artifacts above (ladder shortened to {1, 2} — the full K-ladder
+        byte-identity claim is ReplayParity's job)."""
+        with patch.object(runner, "K_LADDER", (1, 2)):
+            parity = runner.phase_p2b(self.work, self.snapshot)
+        self.assertTrue(parity["byte_identical"])
+        self.assertEqual(parity["units"], len(runner.FAMILIES))
+        self.assertEqual(sorted(parity["per_k"]), ["1", "2"])
+        digests = {k: v["aggregate_digest"] for k, v in parity["per_k"].items()}
+        self.assertEqual(digests["1"], digests["2"])
+        persisted = json.loads((self.work / "p2b" / "parity.json")
+                               .read_text(encoding="utf-8"))
+        self.assertTrue(persisted["byte_identical"])
+
+
+class P2aOfflineDrive(unittest.TestCase):
+    """Smoke: the p2a concurrency-ladder phase must complete offline.
+
+    Same stub discipline as P1OfflineDrive (K shortened to {1, 4}, two
+    units, budget 1 — smoke level); the REAL governor-per-rung, thread
+    pool, zero-tolerance isolation check and speedup summary run.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.snapshot = cls.root / "snapshot"
+        build_snapshot(cls.snapshot, seed=13, tickers=8, days=60)
+        cls.work = cls.root / "work"
+        cls.work.mkdir()
+        stub = _offline_unit_stub([H_FAIL, CODE])
+        with patch.object(runner, "_run_live_unit", stub), \
+                patch.object(runner, "K_LADDER", (1, 4)):
+            cls.summary = runner.phase_p2a(
+                dict(ENV_STUB), CAPS_STUB, cls.work, cls.snapshot,
+                budget=1, n_units=2, debate_rounds=0)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_ladder_completes_with_curve_isolation_and_summary(self):
+        summary = self.summary
+        self.assertEqual(summary["phase"], "p2a")
+        self.assertFalse(summary["aborted"])
+        self.assertEqual(summary["unit_errors"], [])
+        self.assertTrue(summary["isolation_clean"])
+        self.assertEqual(summary["isolation_errors"], [])
+        self.assertEqual([row["k"] for row in summary["curve"]], [1, 4])
+        for row in summary["curve"]:
+            for key in ("wall_s", "requests", "qpm_observed",
+                        "n_throttled", "throttled_by_status",
+                        "breaker_trips", "aborted", "units_done",
+                        "speedup_vs_k1"):
+                self.assertIn(key, row)
+            self.assertEqual(row["units_done"], 2)
+            self.assertFalse(row["aborted"])
+            self.assertEqual(row["n_throttled"], 0)
+        self.assertEqual(summary["curve"][0]["speedup_vs_k1"], 1.0)
+        self.assertIn(summary["speedup"]["verdict"], ("pass", "below-bar"))
+        self.assertIn("bottleneck_note", summary["speedup"])
+        self.assertTrue(summary["governor"])
+        persisted = json.loads((self.work / "p2a" / "summary.json")
+                               .read_text(encoding="utf-8"))
+        self.assertEqual([r["k"] for r in persisted["curve"]], [1, 4])
+
+    def test_k1_replay_index_lists_every_p2a_unit(self):
+        index = json.loads((self.work / "p2a" / "k1" / "units.json")
+                           .read_text(encoding="utf-8"))
+        self.assertEqual({row["family"] for row in index},
+                         {"llmloop_p2a_u00", "llmloop_p2a_u01"})
+        for row in index:
+            self.assertIn(row["order"], runner.ORDERS.values())
+            self.assertTrue((self.work / row["run_log"]).exists())
+
+
+class UnitMetricsTranscriptShape(unittest.TestCase):
+    """Regression lock for e97aa35: _unit_metrics must parse the run
+    log's DICT rows itself.
+
+    The defect shipped load_transcript()'s (sha, response) tuples —
+    the replay-pair face — into _audit_attribution_chain, which indexes
+    dict fields (system/user); the first live p1 unit crashed right
+    after finishing. load_transcript keeps the tuple shape for its
+    replay callers; this lock pins the boundary: the SAME log feeds
+    both faces, and the metrics path reads the dict rows.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        build_snapshot(cls.root / "snapshot", seed=5, tickers=6, days=40)
+        unit = cls.root / "unit"
+        cls.llm = ScriptedLLM([H_FAIL, CODE],
+                              run_log=unit / "run_log.jsonl")
+        cls.res = run_order(unit, cls.root / "snapshot", ORDER, cls.llm,
+                            budget=1, family=FAMILY, debate_rounds=0,
+                            verbose=False)
+        # usage ledger exactly as the live client carries it
+        cls.llm.usage_totals = {"requests": 2, "prompt_tokens": 0,
+                                "completion_tokens": 0, "total_tokens": 0,
+                                "latency_s": 0.0, "unreported_calls": 2}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_load_transcript_stays_tuple_shaped(self):
+        pairs = runner.load_transcript(self.root / "unit" / "run_log.jsonl")
+        self.assertEqual(len(pairs), 2)
+        self.assertTrue(all(isinstance(pair, tuple) for pair in pairs))
+
+    def test_unit_metrics_reads_dict_rows_off_the_same_log(self):
+        log = self.root / "unit" / "run_log.jsonl"
+        metrics = runner._unit_metrics(FAMILY, self.res, self.llm, log,
+                                       0.05, self.root, 1, 0)
+        self.assertEqual(metrics["family"], FAMILY)
+        self.assertEqual(metrics["run_log_entries"], 2)
+        self.assertEqual(metrics["merged"], 1)
+        self.assertEqual(metrics["requests"], 2)
+        self.assertEqual(metrics["tokens"]["unreported_calls"], 2)
+        audit = metrics["attribution_chain_audit"]
+        self.assertEqual(audit["hypothesis_calls"], 1)
+        self.assertEqual(audit["audited_calls"], 0)  # nothing after call 1
 
 
 if __name__ == "__main__":
