@@ -617,6 +617,113 @@ class UnitMetricsTranscriptShape(unittest.TestCase):
         audit = metrics["attribution_chain_audit"]
         self.assertEqual(audit["hypothesis_calls"], 1)
         self.assertEqual(audit["audited_calls"], 0)  # nothing after call 1
+        # a single-call unit has no prior to carry: honest "n/a"
+        self.assertEqual(audit["chain_continuous"], "n/a")
+
+
+class AttributionChainAuditSemantics(unittest.TestCase):
+    """The attribution-chain auditor's verdict semantics, pinned.
+
+    LLM-LOOP-LIVE-01's live report read 0/4 units 'chain-discontinuous'
+    — every one a FALSE ALARM: three units merged zero iterations and
+    one made a single hypothesis call, so there was no prior
+    attribution any prompt could have carried. An empty prior form is
+    a vacuous audit ("n/a"), not a discontinuity. Separately, the old
+    ``cls in user`` substring test counted a class as carried when the
+    prompt merely contained it inside other vocabulary
+    (``threshold_missing``, ``deflated_evaluate``).
+    """
+
+    HYP = runner.SYSTEM_HYPOTHESIS
+
+    @staticmethod
+    def _entries(*users):
+        return [{"system": AttributionChainAuditSemantics.HYP,
+                 "user": user, "response": "{}"} for user in users]
+
+    @staticmethod
+    def _merged(cls, it=1):
+        return {"iteration": it, "merged": True, "verdict": "fail",
+                "attribution": {"class": cls, "evidence": []}}
+
+    def _audit(self, iterations, users):
+        return runner._audit_attribution_chain(
+            {"iterations": iterations}, self._entries(*users))
+
+    def test_empty_prior_form_is_n_a_not_a_false_alarm(self):
+        """The live 0/4 face: no merged iteration anywhere, so no
+        prompt could carry anything — 'n/a', never False."""
+        blocked = {"iteration": 1, "stage": "factor_sandbox",
+                   "blocked": "sandbox"}
+        audit = self._audit([blocked, dict(blocked, iteration=2)],
+                            ["first prompt", "carries history…"])
+        self.assertEqual(audit["audited_calls"], 1)
+        self.assertEqual(audit["carried_prior_attribution"], 0)
+        self.assertEqual(audit["broken_calls"], 0)
+        self.assertEqual(audit["nothing_to_carry_calls"], 1)
+        self.assertEqual(audit["chain_continuous"], "n/a")
+
+    def test_single_hypothesis_call_is_n_a(self):
+        audit = self._audit([self._merged("threshold_miss")], ["only call"])
+        self.assertEqual(audit["hypothesis_calls"], 1)
+        self.assertEqual(audit["audited_calls"], 0)
+        self.assertEqual(audit["chain_continuous"], "n/a")
+
+    def test_missing_prior_class_breaks_the_chain(self):
+        prompt = ("Prior attempts (do not repeat them):\n"
+                  "no attribution mentioned here")
+        audit = self._audit([self._merged("threshold_miss")],
+                            ["first", prompt])
+        self.assertFalse(audit["chain_continuous"])
+        self.assertEqual(audit["broken_calls"], 1)
+        self.assertEqual(audit["carried_prior_attribution"], 0)
+
+    def test_word_boundary_rejects_substring_vocabulary(self):
+        """The substring trap: 'threshold_miss' inside
+        'threshold_missing' and 'deflation' inside 'deflated_evaluate'
+        must NOT count as carried."""
+        audit = self._audit(
+            [self._merged("threshold_miss"), self._merged("deflation", 2)],
+            ["first",
+             "avoid threshold_missing again; the floor deflated_evaluate…"])
+        self.assertFalse(audit["chain_continuous"])
+        self.assertEqual(audit["broken_calls"], 1)
+
+    def test_exact_whole_word_tokens_carry(self):
+        audit = self._audit(
+            [self._merged("threshold_miss"), self._merged("deflation", 2)],
+            ["first",
+             "history: {'verdict': 'fail', 'attribution': "
+             "{'class': 'threshold_miss'}} then {'class': 'deflation'}"])
+        self.assertTrue(audit["chain_continuous"])
+        self.assertEqual(audit["carried_prior_attribution"], 1)
+        self.assertEqual(audit["broken_calls"], 0)
+
+    def test_a_broken_call_dominates_carried_ones(self):
+        users = ["first",
+                 "carries {'class': 'threshold_miss'} properly",
+                 "this one drops the attribution entirely"]
+        audit = self._audit([self._merged("threshold_miss"),
+                             self._merged("deflation", 2)], users)
+        self.assertEqual(audit["audited_calls"], 2)
+        self.assertEqual(audit["carried_prior_attribution"], 1)
+        self.assertEqual(audit["broken_calls"], 1)
+        self.assertFalse(audit["chain_continuous"])
+
+    def test_nothing_to_carry_mixes_with_carried_without_veto(self):
+        """Call 2 has no prior (iteration 1 blocked at sandbox); call 3
+        owes iteration 2's class and carries it — the chain is True
+        with the vacuous call recorded separately."""
+        blocked = {"iteration": 1, "stage": "factor_sandbox",
+                   "blocked": "sandbox"}
+        audit = self._audit(
+            [blocked, self._merged("threshold_miss", 2)],
+            ["first", "second (nothing to carry yet)",
+             "history {'class': 'threshold_miss'} present"])
+        self.assertEqual(audit["audited_calls"], 2)
+        self.assertEqual(audit["nothing_to_carry_calls"], 1)
+        self.assertEqual(audit["carried_prior_attribution"], 1)
+        self.assertTrue(audit["chain_continuous"])
 
 
 if __name__ == "__main__":

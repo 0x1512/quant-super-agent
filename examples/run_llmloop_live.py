@@ -67,6 +67,7 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
+import re
 import sys
 import threading
 import time
@@ -514,22 +515,52 @@ def phase_p0(env: dict[str, str], work: Path, *,
 
 
 # -------------------------------------------------------------- phase p1
+def _carries_class(user: str, cls: str) -> bool:
+    """Whole-word face of the carry check: a bare substring test
+    (``cls in user``) trips on prompt vocabulary — ``threshold_miss``
+    inside ``threshold_missing``, ``deflation`` inside
+    ``deflated_evaluate`` — and would count a class as carried when
+    the loop never actually named it."""
+    return re.search(rf"\b{re.escape(cls)}\b", user) is not None
+
+
 def _audit_attribution_chain(res: dict[str, Any], entries: list[dict[str, Any]]
                              ) -> dict[str, Any]:
     """Mechanical spot-check: every hypothesis prompt after the first
-    must carry the prior merged rounds' attribution classes."""
+    must carry the prior merged rounds' attribution classes.
+
+    Semantics: a call with nothing to carry is NOT a broken chain.
+    When no prior round merged (no attribution exists yet), or when a
+    unit made a single hypothesis call, the audited call is counted as
+    nothing-to-carry and ``chain_continuous`` reads "n/a" — an empty
+    prior form is a vacuous audit, not a false alarm. True requires at
+    least one carried call and zero broken ones; any call that owed a
+    class and missed it reads False.
+    """
     hyp_calls = [e for e in entries if e.get("system") == SYSTEM_HYPOTHESIS]
-    checked, carried = 0, 0
+    carried = broken = nothing_to_carry = 0
     for k in range(1, len(hyp_calls)):
-        user = hyp_calls[k].get("user", "")
+        user = hyp_calls[k].get("user", "") or ""
         prior = [r["attribution"]["class"]
                  for r in res["iterations"][:k] if r.get("attribution")]
-        checked += 1
-        if prior and all(c in user for c in prior):
+        if not prior:
+            nothing_to_carry += 1
+        elif all(_carries_class(user, c) for c in prior):
             carried += 1
-    return {"hypothesis_calls": len(hyp_calls), "audited_calls": checked,
+        else:
+            broken += 1
+    if broken:
+        continuous: Any = False
+    elif carried:
+        continuous = True
+    else:
+        continuous = "n/a"
+    return {"hypothesis_calls": len(hyp_calls),
+            "audited_calls": carried + broken + nothing_to_carry,
             "carried_prior_attribution": carried,
-            "chain_continuous": checked == carried and checked > 0}
+            "broken_calls": broken,
+            "nothing_to_carry_calls": nothing_to_carry,
+            "chain_continuous": continuous}
 
 
 def _unit_metrics(family: str, res: dict[str, Any], llm: Any,
@@ -629,8 +660,10 @@ def phase_p1(env: dict[str, str], caps: tuple[float, int, dict],
          "run_log": u["run_log"]} for u in units])
     _write_json(work / "p1" / "summary.json", summary, indent=2)
     done = sum(1 for u in units if u["iterations"] == u["budget"])
+    # only a carried chain counts: "n/a" (nothing to carry) is honest
+    # absence of evidence, never a positive
     chains = sum(1 for u in units
-                 if u["attribution_chain_audit"]["chain_continuous"])
+                 if u["attribution_chain_audit"]["chain_continuous"] is True)
     print(f"[p1] units={len(units)} budget-complete={done} "
           f"attribution-chains-continuous={chains} "
           f"honest-negatives={honest_negatives} "
