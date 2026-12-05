@@ -35,6 +35,10 @@ PATH_PATTERNS = [
     re.compile(r"/dfs/"),
     re.compile(r"/home/[a-z][a-z0-9_-]*/"),
     re.compile(r"\bDSA_QiYUAN\w*"),
+    # internal order/delivery/review id families (2026-style). Fixtures in
+    # the repo use non-2026 fake ids (e.g. O-2999-0001) so the gate and the
+    # fixtures never fight each other.
+    re.compile(r"\b[ODRF]-2026-\d+\b"),
 ]
 
 INTERNAL_TOOL_WORDS = [
@@ -50,6 +54,28 @@ INTERNAL_TOOL_WORDS = [
     "feishu.cn", "larksuite", "/open-apis/bot/v2/hook/",
     "rind_bot", "rind-bot", "agents-management",
     "workspaces/",
+]
+
+# internal project names and part-number families (word-list upgrade,
+# design-card hygiene items H2/H3, audit-signed 2026-12-03/04): these run
+# as CASE-SENSITIVE word-boundary regexes, not substring matching — the
+# substring `in`-over-lowercased-text mechanism above over-matches English
+# prose, so proper names go here where a boundary is enforced. Every
+# pattern had zero tracked-file hits at adoption time (grep-verified);
+# a hit after adoption is a leak, not a grandfather case.
+INTERNAL_NAME_PATTERNS = [
+    re.compile(r"\bAtlas\b"),
+    re.compile(r"\bStrategyRegistry\b"),
+    re.compile(r"\bsreg\b"),
+    re.compile(r"\bAgentBuilder\b"),
+    re.compile(r"\bfsim://"),
+    re.compile(r"\bgsmith\b"),
+    re.compile(r"\bMEC-\d"),
+    re.compile(r"\bDV-\d"),
+    re.compile(r"\bAR-0\d"),
+    re.compile(r"\bFRAMEWORK_GENOME\b"),
+    re.compile(r"\bSERVICE-SPEC\b"),
+    re.compile(r"\b(?:FG|DC|D|A)-\d{4}\b"),
 ]
 
 # grandfathered public-record exceptions (audit-signed 2026-12-01):
@@ -105,6 +131,11 @@ def check_tree_content() -> list[str]:
         for w in INTERNAL_TOOL_WORDS:
             if w in low:
                 problems.append(f"{f}: internal tool/host word {w!r}")
+        for pat in INTERNAL_NAME_PATTERNS:
+            m = pat.search(text)
+            if m:
+                problems.append(
+                    f"{f}: internal name/part-number {m.group(0)!r}")
     return problems
 
 

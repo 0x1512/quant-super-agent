@@ -50,6 +50,11 @@ ROOT_WHITELIST = {
     ".github/", ".githooks/",
     # agent-host skill face (Phase 4 dim 10; card 2026N0006 OQ-1)
     ".claude/",
+    # standalone service packages (each whitelist line is one visible
+    # review event, by design). "stratum" ships in wave 1; "astrolabe" is
+    # reserved by the same signed decision for wave 2 — the entry
+    # deliberately precedes the directory it names.
+    "astrolabe/", "stratum/",
     # the R&D directive landed by 130d13d (chore(plans)) — pre-existing
     # tracked dir that pre-dates Phase 4; whitelisted to restore the
     # gate this file enforces
