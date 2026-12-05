@@ -21,7 +21,20 @@ read faces on every machine):
    epoch plus ``seq`` seconds, written as UTC offset literals. The
    ``.git`` directory itself makes no byte-level promise (index stat
    data and pack layout are environment details); the invariant is HEAD
-   plus the two read faces (``export --canonical`` / ``events``).
+   plus the two read faces (``export --canonical`` / ``events``);
+4. **rendered dates compare as UTC time values, never as strings** —
+   git's strict-ISO renderings of the same UTC instant differ across
+   git builds (``Z`` tail on git >= 2.42, ``+00:00`` on older git), so
+   every date read back from git is parsed through ``parse_git_iso``
+   (tail-normalized, converted to UTC) before the contract compares it;
+5. **the write side is explicit about identity and dates** — the
+   committer is a fixed service constant passed via ``-c user.*``,
+   the author via ``--author``, both commit dates via
+   ``GIT_AUTHOR_DATE``/``GIT_COMMITTER_DATE``, and every git
+   subprocess runs with ambient ``GIT_*`` identity/date/location
+   variables scrubbed (environment variables outrank config files, so
+   an inherited ``GIT_COMMITTER_NAME`` would otherwise hijack the
+   contract).
 
 ``.locks/`` holds the single-writer lock. It is excluded from the
 worktree via ``.git/info/exclude`` so the cleanliness checks see a
@@ -40,8 +53,9 @@ from typing import Any, Iterator
 
 from .evidence import EvidenceError, check_and_stage, recheck
 from .machine import (GENESIS_HASH, MachineError, StateMachine,
-                      canonical_json, entry_hash, seq_to_git_date, seq_to_iso,
-                      sha256_bytes, sha256_file)
+                      canonical_json, entry_hash, parse_git_iso,
+                      seq_to_datetime, seq_to_git_date, sha256_bytes,
+                      sha256_file)
 
 ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 EVENTS_RELPATH = "events/events.jsonl"
@@ -53,6 +67,17 @@ COMMON_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "TZ": "UTC",
 }
+# Ambient git env vars that must never reach a registry subprocess: the
+# identity/date variables outrank config files and our explicit ``-c``
+# settings (git reads GIT_COMMITTER_NAME before user.name), and the
+# location variables would redirect the repository itself — inheriting
+# any of them would make HEAD depend on the caller's shell.
+SCRUBBED_GIT_KEYS = (
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+    "GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE",
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+)
 
 
 class StorageError(Exception):
@@ -113,8 +138,12 @@ class Registry:
     # -- git plumbing ----------------------------------------------------------
 
     def _git(self, *args: str, dates_for_seq: int | None = None) -> str:
-        env = {**os.environ, **COMMON_ENV}
+        env = {k: v for k, v in os.environ.items()
+               if k not in SCRUBBED_GIT_KEYS}
+        env.update(COMMON_ENV)
         if dates_for_seq is not None:
+            # explicit on every commit: both dates derive from the event
+            # sequence, never from the clock or an inherited environment
             stamp = seq_to_git_date(dates_for_seq)
             env["GIT_AUTHOR_DATE"] = stamp
             env["GIT_COMMITTER_DATE"] = stamp
@@ -424,20 +453,47 @@ class Registry:
         raw = self._git("log", "--reverse",
                         "--format=%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI%x00%s")
         rows = [r.split("\x00") for r in raw.strip().splitlines()]
+        if len(rows) != len(self.events):
+            raise StorageError(
+                f"git log returned {len(rows)} identity rows for "
+                f"{len(self.events)} events — exactly one commit per event "
+                "is the invariant; fix: rebuild the registry by replaying "
+                "the events into a fresh root")
         for i, (ev, row) in enumerate(zip(self.events, rows), start=1):
             actor = ev["actor"]
             want = [actor, f"{actor}@{self.deployment['author_email_domain']}",
                     self.deployment["committer_name"],
                     self.deployment["committer_email"],
-                    seq_to_iso(i), seq_to_iso(i),
+                    seq_to_datetime(i), seq_to_datetime(i),
                     f"stratum: {ev['type']} {ev['strategy_id']} (seq {i})"]
-            if row != want:
+            if self._normalized_row(row, i) != want:
                 raise StorageError(
                     f"commit #{i} diverges from the deterministic contract "
                     f"(found {row!r}) — committer identity, dates and the "
-                    "message derive from the event, never from the machine; "
+                    "message derive from the event, never from the machine "
+                    "(dates compare as UTC time values: the 'Z' and '+00:00' "
+                    "renderings of the same instant are both accepted); "
                     "fix: rebuild the registry (a diverging HEAD breaks the "
                     "cross-machine reproducibility promise)")
+
+    @staticmethod
+    def _normalized_row(row: list[str], i: int) -> list:
+        """Identity/message cells verbatim, date cells as canonical UTC
+        values — a git-version-dependent rendering must not flip the
+        contract verdict (Z vs +00:00 denote the same instant)."""
+        if len(row) != 7:
+            raise StorageError(
+                f"commit #{i} log row has {len(row)} fields (expected 7) — "
+                "the git history face is corrupt; fix: rebuild the registry "
+                "by replaying the events into a fresh root")
+        try:
+            return [row[0], row[1], row[2], row[3],
+                    parse_git_iso(row[4]), parse_git_iso(row[5]), row[6]]
+        except ValueError as exc:
+            raise StorageError(
+                f"commit #{i} carries an unparsable date rendering "
+                f"(found {row[4:6]!r}: {exc}) — the git history face must "
+                "hold ISO-8601 stamps; fix: rebuild the registry") from None
 
     def _check_git_clean(self) -> None:
         dirty = self._git("status", "--porcelain").strip()

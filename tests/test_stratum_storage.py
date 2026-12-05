@@ -8,14 +8,18 @@ isolation. Fully offline; the only subprocess is the local git binary.
 """
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 from stratum.evidence import EvidenceError
-from stratum.machine import load_deployment, load_state_machine
+from stratum.machine import (load_deployment, load_state_machine,
+                             parse_git_iso, seq_to_datetime, seq_to_git_date)
 from stratum.storage import Registry, StorageError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,20 +115,21 @@ class TestDeterminismNails(RegistryCase):
             self.assertEqual((cn, ce),
                              (self.deployment["committer_name"],
                               self.deployment["committer_email"]), row)
-            self.assertTrue(ad.endswith("+00:00"), row)   # UTC literal nail
+            # UTC nail on the VALUE, not the rendering: git >= 2.42 renders
+            # the same instant with a 'Z' tail, older git with '+00:00'
+            self.assertEqual(parse_git_iso(ad), seq_to_datetime(i), row)
             self.assertIn(f"(seq {i})", subject, row)
 
     def test_dates_derive_from_sequence_not_wall_clock(self):
-        from datetime import datetime, timezone
         reg = self.registry()
         self.walk(reg)
         stamps = self.git("log", "--reverse", "--format=%ad",
                           "--date=iso-strict").strip().splitlines()
-        base = 1577836800  # fixed logical epoch, 2020-01-01T00:00:00Z
         for i, stamp in enumerate(stamps, start=1):
-            want = datetime.fromtimestamp(base + i, tz=timezone.utc) \
-                .isoformat()
-            self.assertEqual(stamp, want)
+            # expected values come from the same normalizer the contract
+            # uses — never from a hand-pinned rendering of the date
+            self.assertEqual(parse_git_iso(stamp), seq_to_datetime(i),
+                             stamp)
 
     def test_worktree_clean_and_locks_exempt(self):
         reg = self.registry()
@@ -140,6 +145,142 @@ class TestDeterminismNails(RegistryCase):
             reg.verify(),
             ["zones", "event_chain", "replay_snapshot", "version_blobs",
              "evidence", "git_history", "git_clean"])
+
+
+class TestGitDateRendering(RegistryCase):
+    """Regression for the CI date-rendering split: the same UTC instant
+    reaches the contract rendered with a ``Z`` tail (git >= 2.42, what
+    current CI runners ship) or a ``+00:00`` tail (older git). Both
+    renderings must give the SAME verdict — green when the commit carries
+    the contracted instant, red when it does not."""
+
+    GREEN = ["zones", "event_chain", "replay_snapshot", "version_blobs",
+             "evidence", "git_history", "git_clean"]
+
+    def registry_with_rendering(self, tail: str = "Z", shift: int = 0,
+                                garbage: bool = False) -> Registry:
+        """A walked registry whose ``git log`` face is re-rendered through
+        the shared normalizer (instance-level monkeypatch — no second git
+        binary needed): ``tail`` picks the rendering, ``shift`` moves the
+        instant, ``garbage`` corrupts the stamps outright."""
+        reg = self.registry()
+        self.walk(reg)
+        original = Registry._git
+
+        def rendered_log(*args, **kwargs):
+            out = original(reg, *args, **kwargs)
+            if args[:1] == ("log",):
+                lines = []
+                for line in out.strip().splitlines():
+                    cells = line.split("\x00")
+                    for cell in (4, 5):                      # %aI, %cI
+                        cells[cell] = (
+                            "not-a-date" if garbage else
+                            (parse_git_iso(cells[cell])
+                             + timedelta(seconds=shift))
+                            .isoformat().replace("+00:00", tail))
+                    lines.append("\x00".join(cells))
+                out = "\n".join(lines) + "\n"
+            return out
+
+        reg._git = rendered_log
+        return reg
+
+    def test_z_tail_rendering_passes_the_contract(self):
+        self.assertEqual(self.registry_with_rendering(tail="Z").verify(),
+                         self.GREEN)
+
+    def test_plus00_tail_rendering_passes_the_contract(self):
+        self.assertEqual(self.registry_with_rendering(tail="+00:00").verify(),
+                         self.GREEN)
+
+    def test_every_utc_rendering_denotes_the_same_canonical_value(self):
+        for stamp in ("2020-01-01T00:00:01Z",
+                      "2020-01-01T00:00:01+00:00",
+                      "2020-01-01T05:00:01+05:00"):
+            self.assertEqual(parse_git_iso(stamp), seq_to_datetime(1), stamp)
+        self.assertEqual(
+            parse_git_iso("2020-01-01T00:00:01Z").utcoffset(), timedelta(0))
+
+    def test_off_contract_instant_still_detected(self):
+        # one second late, rendered with the tail this machine prefers:
+        # normalization must accept renderings, never relax the instant
+        reg = self.registry_with_rendering(tail="Z", shift=1)
+        with self.assertRaises(StorageError) as ctx:
+            reg.verify()
+        self.assertIn("diverges from the deterministic contract",
+                      str(ctx.exception))
+
+    def test_unparsable_date_rendering_is_located(self):
+        reg = self.registry_with_rendering(garbage=True)
+        with self.assertRaises(StorageError) as ctx:
+            reg.verify()
+        self.assertIn("unparsable date rendering", str(ctx.exception))
+        self.assertIn("fix:", str(ctx.exception))
+
+
+class TestWriteSideEnvImmunity(RegistryCase):
+    """The commit contract is explicit on the write side: the author comes
+    from ``--author``, the committer from ``-c user.*``, both dates from
+    ``GIT_*_DATE`` set per seq. Git env vars outrank config files (git
+    reads ``GIT_COMMITTER_NAME`` before ``user.name``), so a caller shell
+    exporting them must not leak into the registry."""
+
+    HOSTILE = {
+        "GIT_AUTHOR_NAME": "evil-author",
+        "GIT_AUTHOR_EMAIL": "evil-author@evil.example",
+        "GIT_AUTHOR_DATE": "1999-01-01T00:00:00 +0000",
+        "GIT_COMMITTER_NAME": "evil-committer",
+        "GIT_COMMITTER_EMAIL": "evil-committer@evil.example",
+        "GIT_COMMITTER_DATE": "1999-01-01T00:00:00 +0000",
+    }
+
+    def test_commits_ignore_ambient_git_identity_and_dates(self):
+        reg = self.registry()
+        with mock.patch.dict(os.environ, self.HOSTILE):
+            self.walk(reg)
+        identity = self.git(
+            "log", "--reverse", "--format=%an|%ae|%cn|%ce").strip().splitlines()
+        self.assertEqual(identity, [
+            f"alice|alice@{self.deployment['author_email_domain']}|"
+            f"{self.deployment['committer_name']}|"
+            f"{self.deployment['committer_email']}"] * 7)
+        stamps = self.git("log", "--reverse", "--format=%ad",
+                          "--date=iso-strict").strip().splitlines()
+        for i, stamp in enumerate(stamps, start=1):
+            self.assertEqual(parse_git_iso(stamp), seq_to_datetime(i), stamp)
+        self.assertEqual(reg.verify()[5], "git_history")
+
+    def test_git_subprocess_env_is_scrubbed_and_dates_explicit(self):
+        import stratum.storage as storage_module
+        reg = self.registry()
+        seen: list[tuple[list[str], dict]] = []
+        original_run = storage_module.subprocess.run
+
+        def spy(cmd, **kwargs):
+            seen.append((cmd, kwargs.get("env")))
+            return original_run(cmd, **kwargs)
+
+        with mock.patch.object(storage_module.subprocess, "run", spy), \
+                mock.patch.dict(os.environ, self.HOSTILE):
+            reg.mutate("register", strategy_id="mom-core", team="alpha",
+                       actor="alice", note="n")
+        commit_cmd, commit_env = seen[-1]
+        self.assertIn("commit", commit_cmd)
+        # identity and location variables are scrubbed outright...
+        scrubbed = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+                    "GIT_DIR", "GIT_WORK_TREE",
+                    "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
+        for key in scrubbed:
+            self.assertNotIn(key, commit_env, key)
+        # ...while the date variables are re-set explicitly per seq, so the
+        # hostile inherited values are overwritten, never honored
+        stamp = seq_to_git_date(1)
+        self.assertEqual(commit_env["GIT_AUTHOR_DATE"], stamp)
+        self.assertEqual(commit_env["GIT_COMMITTER_DATE"], stamp)
+        self.assertNotEqual(commit_env["GIT_AUTHOR_DATE"],
+                            self.HOSTILE["GIT_AUTHOR_DATE"])
 
 
 class TestTamperDetectors(RegistryCase):

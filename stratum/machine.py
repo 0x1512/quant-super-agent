@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -75,15 +76,36 @@ def entry_hash(event: dict) -> str:
 def seq_to_git_date(seq: int) -> str:
     """Deterministic git date for the commit of event ``seq`` — a UTC offset
     literal derived from the logical sequence, never from a clock."""
-    from datetime import datetime, timezone
-    dt = datetime.fromtimestamp(_DATE_BASE + seq, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S +0000")
+    return seq_to_datetime(seq).strftime("%Y-%m-%dT%H:%M:%S +0000")
 
 
-def seq_to_iso(seq: int) -> str:
-    """Strict ISO-8601 form of the same logical date (matches git's %aI)."""
-    from datetime import datetime, timezone
-    return datetime.fromtimestamp(_DATE_BASE + seq, tz=timezone.utc).isoformat()
+def seq_to_datetime(seq: int) -> datetime:
+    """Canonical time VALUE for the commit of event ``seq`` (aware UTC).
+
+    Contracts must compare this value, never a rendered string: git's
+    strict-ISO renderings of the same UTC instant differ across versions
+    (``Z`` tail on git >= 2.42, ``+00:00`` on older git), so a string
+    comparison would make HEAD's contract depend on the git build. The
+    canonical string form, when one is needed, is ``isoformat()`` of this
+    value (``+00:00`` tail).
+    """
+    return datetime.fromtimestamp(_DATE_BASE + seq, tz=timezone.utc)
+
+
+def parse_git_iso(text: str) -> datetime:
+    """Parse a git strict-ISO rendering (%aI/%cI) into the canonical UTC value.
+
+    Accepts every UTC rendering git has shipped — ``2020-01-01T00:00:01Z``
+    (git >= 2.42) and ``2020-01-01T00:00:01+00:00`` (older git) — plus any
+    explicit-offset ISO-8601 input, and converts everything to UTC so the
+    contract compares time values. Raises ValueError on a malformed stamp;
+    callers turn that into a locating refusal.
+    """
+    stamp = text.strip()
+    if stamp.endswith(("Z", "z")):
+        # datetime.fromisoformat rejects the 'Z' tail on Python < 3.11
+        stamp = stamp[:-1] + "+00:00"
+    return datetime.fromisoformat(stamp).astimezone(timezone.utc)
 
 
 # -- config loading and validation -----------------------------------------
