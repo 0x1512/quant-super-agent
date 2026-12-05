@@ -1,0 +1,59 @@
+{
+  "format": "stratum.statemachine.v1",
+  "initial_state": "draft",
+  "states": [
+    "draft",
+    "registered",
+    "active",
+    "deprecated",
+    "quarantined",
+    "archived"
+  ],
+  "transitions": {
+    "register": {
+      "from": ["draft"],
+      "to": "registered",
+      "requires": "note",
+      "unique_id": true,
+      "description": "creation edge: an unknown id is implicitly in draft; register promotes it to registered. unique_id: the id can never be registered again"
+    },
+    "activate": {
+      "from": ["registered"],
+      "to": "active",
+      "requires": "evidence",
+      "description": "registered -> active, only on pinned evidence of an order artifact"
+    },
+    "deprecate": {
+      "from": ["active"],
+      "to": "deprecated",
+      "requires": "note",
+      "description": "active -> deprecated, with a recorded reason"
+    },
+    "archive": {
+      "from": ["deprecated"],
+      "to": "archived",
+      "requires": "none",
+      "description": "deprecated -> archived; the archive edge itself is a dead end"
+    },
+    "quarantine": {
+      "from": ["draft", "registered", "active", "deprecated", "archived"],
+      "to": "quarantined",
+      "requires": "note",
+      "description": "any non-quarantined state -> quarantined, with a recorded reason"
+    },
+    "release": {
+      "from": ["quarantined"],
+      "to": "origin",
+      "requires": "evidence",
+      "description": "quarantined -> the state held immediately before quarantine, replayed from the event history, only on pinned evidence"
+    }
+  },
+  "content_edges": {
+    "new_version": {
+      "from": ["registered", "active", "deprecated", "quarantined", "archived"],
+      "requires": "none",
+      "description": "append an immutable content deposit; never rewrites an existing version and never changes state"
+    }
+  },
+  "quarantine_auto_archive_days": null
+}

@@ -1,0 +1,11 @@
+{
+  "format": "stratum.deployment.v1",
+  "description": "Slim deployment profile: git determinism constants and defaults. Committer identity is a fixed service constant on purpose - reading the machine's git config would make HEAD differ between two hosts replaying the same event history.",
+  "committer_name": "stratum-storage",
+  "committer_email": "stratum-storage@localhost",
+  "author_email_domain": "stratum.local",
+  "branch": "main",
+  "default_registry": "work/stratum/registry.git",
+  "default_check_level": "machine_verified",
+  "git_min_version": [2, 28]
+}

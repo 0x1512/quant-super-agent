@@ -1,0 +1,41 @@
+{
+  "format": "stratum.evidence.v1",
+  "description": "Evidence objects pin an order artifact by content hash. Three identity fields plus the check level; the level decides how hard the registry checks at write time and at every verify.",
+  "required": ["uri", "path", "sha256", "check_level"],
+  "properties": {
+    "uri": {
+      "type": "string",
+      "min_length": 1,
+      "description": "Logical identifier of the pinned artifact (scheme + order reference); never resolved against the filesystem."
+    },
+    "path": {
+      "type": "string",
+      "min_length": 1,
+      "description": "Filesystem path of the artifact as submitted; machine_verified resolves it relative to the caller's working directory at check time."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Pinned content hash of the artifact at submission time."
+    },
+    "check_level": {
+      "enum": ["machine_verified", "placeholder"],
+      "default": "machine_verified",
+      "description": "How hard this evidence was checked. machine_verified recomputes; placeholder is a warn-and-passthrough annotation."
+    }
+  },
+  "check_levels": {
+    "placeholder": {
+      "checks": ["non_empty", "format_shape"],
+      "block": false,
+      "warn": true,
+      "description": "Unverified annotation: shape-checked only, warning emitted, level never stripped from events or exports."
+    },
+    "machine_verified": {
+      "checks": ["non_empty", "format_shape", "path_exists", "sha256_recompute"],
+      "block": true,
+      "description": "Path must exist and its recomputed sha256 must equal the pinned hash; any mismatch blocks the operation. Semantic truth of the evidence stays with the submitter - the registry verifies bytes, not backtests."
+    }
+  },
+  "annotation_passthrough": true
+}
