@@ -158,6 +158,80 @@ class TestExitCodes(CliCase):
         self.assertTrue(spec)  # silence linters about the unused fixture
 
 
+class TestDemoWorkspace(CliCase):
+    """The default workspace must make repeated runs always exit 0 with
+    byte-identical stdout (dqa found a second bare run being refused on a
+    stale pinned work root), and a pinned --work that already holds a
+    registry must be refused instead of silently reused."""
+
+    def run_demo(self, *extra: str, timeout: int = 300) -> subprocess.CompletedProcess:
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+        return subprocess.run(
+            [sys.executable, str(DEMO), *extra],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+            encoding="utf-8", timeout=timeout)
+
+    def test_bare_runs_are_double_green_and_byte_identical(self):
+        # two consecutive bare runs: BOTH must exit 0, and their stdout
+        # must be byte-identical (asserting the text alone would miss a
+        # second-run refusal)
+        import tempfile as _tempfile
+        tempdir = _tempfile.gettempdir()
+
+        def demo_leftovers() -> set:
+            return {name for name in os.listdir(tempdir)
+                    if name.startswith("stratum-demo-")
+                    and os.path.isdir(os.path.join(tempdir, name))}
+
+        baseline = demo_leftovers()
+        outs = []
+        for _ in range(2):
+            proc = self.run_demo()
+            self.assertEqual(proc.returncode, 0,
+                             f"bare run refused:\n{proc.stderr[-2000:]}")
+            self.assertIn("STRATUM-DEMO-OK", proc.stdout)
+            outs.append(proc.stdout)
+        self.assertEqual(outs[0], outs[1],
+                         "two bare runs must be byte-identical")
+        # the default temp work roots are self-cleaned: nothing NEW may
+        # remain under the system temp dir (baseline diff so unrelated
+        # concurrent runs on shared machines do not cause false red)
+        leftovers = demo_leftovers() - baseline
+        self.assertEqual(leftovers, set(),
+                         f"demo did not self-clean: {sorted(leftovers)}")
+
+    def test_pinned_work_reuse_is_refused_without_erasing(self):
+        work = Path(self.dir.name) / "pinned"
+        proc1 = self.run_demo("--work", str(work))
+        self.assertEqual(proc1.returncode, 0, proc1.stderr[-2000:])
+        self.assertIn("STRATUM-DEMO-OK", proc1.stdout)
+        registry = work / "registry.git"
+        self.assertTrue(registry.is_dir())
+        # mark the registry so we can prove it was never touched
+        sentinel = registry / "sentinel.txt"
+        sentinel.write_text("untouched\n", encoding="utf-8")
+        # second run into the same pinned work root must be refused
+        proc2 = self.run_demo("--work", str(work))
+        self.assertNotEqual(proc2.returncode, 0,
+                            "reuse of a pinned work root must be refused")
+        # two-element error discipline: what is missing + how to fix it
+        self.assertIn("missing:", proc2.stderr)
+        self.assertIn("fix:", proc2.stderr)
+        self.assertIn("registry.git already exists", proc2.stderr)
+        # stdout stays clean on refusal
+        self.assertEqual(proc2.stdout, "")
+        # the registry (and the sentinel) must be untouched — no silent
+        # erase of a user path
+        self.assertTrue(sentinel.is_file())
+        self.assertEqual(sentinel.read_text(encoding="utf-8"),
+                         "untouched\n")
+        # and the first run's stdout must be byte-identical to a fresh
+        # bare run, i.e. the refusal changes nothing observable
+        proc3 = self.run_demo()
+        self.assertEqual(proc3.returncode, 0, proc3.stderr[-2000:])
+        self.assertEqual(proc3.stdout, proc1.stdout)
+
+
 class TestDemoDoubleRun(CliCase):
     def test_demo_double_run_byte_identical_with_same_head(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT)}

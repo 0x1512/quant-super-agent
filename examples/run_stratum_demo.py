@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """Stratum deterministic demo — the full six-edge lifecycle walk.
 
-Builds a fresh registry under ``--work``, drives the real subprocess CLI
-(``python -m stratum``, the only integration seam), walks one strategy
-through register -> activate -> quarantine -> release -> deprecate ->
-archive, plants a second team to demonstrate keyspace isolation, then
-prints the two read faces (``export --canonical`` / ``events``) and runs
-``verify``.
+Each run builds a fresh registry. By default the work root is a private
+temporary directory created for the run, deleted again on success, and
+kept on failure (a fixed, path-free message goes to stderr) so the work
+root stays available for post-mortem. Pass ``--work`` to pin a path; if
+``registry.git`` already exists there the demo refuses and never touches
+it. The demo then drives the real subprocess CLI (``python -m stratum``,
+the only integration seam), walks one strategy through register ->
+activate -> quarantine -> release -> deprecate -> archive, plants a
+second team to demonstrate keyspace isolation, and finally prints the
+two read faces (``export --canonical`` / ``events``) and runs ``verify``.
 
 Everything is deterministic: fixed actors, fixed content bytes,
-seq-derived git dates, relative paths only. Running the demo twice into
-two different work roots must produce byte-identical stdout AND the same
-``git rev-parse HEAD`` for both registries (CI asserts both; the diff
-applies to stdout only — the ``.git`` directory makes no byte promise).
+seq-derived git dates, relative paths only. Running the demo twice
+(any work roots, including the default temporary ones) must produce
+byte-identical stdout AND the same ``git rev-parse HEAD`` for both
+registries (CI asserts both; the diff applies to stdout only — the
+``.git`` directory makes no byte promise).
 
-    python examples/run_stratum_demo.py --work work/stratum-demo
+    python examples/run_stratum_demo.py
+    python examples/run_stratum_demo.py --work /path/to/work-root
 """
 from __future__ import annotations
 
@@ -22,8 +28,10 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,12 +66,54 @@ def git_head(work: Path) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--work", default="work/stratum-demo",
-                    help="demo work root (default work/stratum-demo)")
+    ap.add_argument("--work", default=None,
+                    help="demo work root; defaults to a fresh temporary "
+                         "directory (deleted on success, kept on failure)")
     args = ap.parse_args()
-    work = Path(args.work)
-    work.mkdir(parents=True, exist_ok=True)
+    if args.work is None:
+        # fresh registry every run: a private work root the operator never
+        # has to manage (never printed: stdout must stay byte-identical)
+        work = Path(tempfile.mkdtemp(prefix="stratum-demo-"))
+        temporary = True
+    else:
+        work = Path(args.work)
+        registry = work / "registry.git"
+        if registry.exists():
+            # never erase a pinned user path: the registry is append-only
+            # and an existing one means this work root already held a run
+            print(f"[demo] refusing to reuse {work}: registry.git already "
+                  f"exists; the demo builds a fresh registry and never "
+                  f"erases a work root.\n"
+                  f"missing: an unused work root\n"
+                  f"fix: pass a fresh path to --work (or re-run without "
+                  f"--work for a temporary one), or remove registry.git "
+                  f"yourself if this root is disposable",
+                  file=sys.stderr)
+            return 2
+        work.mkdir(parents=True, exist_ok=True)
+        temporary = False
 
+    outcome = {"code": None, "exc": None}
+
+    try:
+        outcome["code"] = _run_demo(work)
+    except BaseException as exc:  # keep the root, let the traceback fly
+        outcome["exc"] = exc
+        raise
+    finally:
+        if temporary and os.path.isdir(work):
+            if outcome["exc"] is not None or (outcome["code"] or 0) != 0:
+                # failure: keep the work root for post-mortem; the fixed,
+                # path-free note tells the operator it was preserved
+                print("[demo] demo failed: the temporary work root was "
+                      "kept for inspection; delete it manually",
+                      file=sys.stderr)
+            else:
+                shutil.rmtree(work, ignore_errors=True)
+    return outcome["code"] or 0
+
+
+def _run_demo(work: Path) -> None:
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     reg = ["--registry", "registry.git"]
 
@@ -134,7 +184,6 @@ def main() -> int:
 
     head = git_head(work)
     print(f"STRATUM-DEMO-OK events=10 head={head}")
-    return 0
 
 
 if __name__ == "__main__":
