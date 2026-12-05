@@ -1,0 +1,11 @@
+{
+  "artifact": "order-evidence",
+  "order_id": "O-2999-0001",
+  "ticker": "AAA",
+  "created": "2999-12-31",
+  "payload": {
+    "ic_oos": 0.073,
+    "window": "2024-01:2024-12",
+    "verdict": "survivor"
+  }
+}
