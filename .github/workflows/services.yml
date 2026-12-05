@@ -13,8 +13,8 @@ permissions:
 # main test matrix so a services failure has a small blast radius and a
 # fast signal. Fully offline: checkout + setup-python + local commands
 # only (git comes with the runner; ubuntu-latest ships git >= 2.28, which
-# the registry's `git init -b main` nail requires). Wave 1 covers the
-# stratum service; the astrolabe legs join in wave 2.
+# the registry's `git init -b main` nail requires). Both service packages
+# are covered: stratum (wave 1) and astrolabe (wave 2).
 jobs:
   services:
     runs-on: ubuntu-latest
@@ -36,3 +36,11 @@ jobs:
           A=$(git -C "$RUNNER_TEMP/stratum-a/registry.git" rev-parse HEAD)
           B=$(git -C "$RUNNER_TEMP/stratum-b/registry.git" rev-parse HEAD)
           [ "$A" = "$B" ] && echo "STRATUM-HEAD-STABLE $A"
+      - name: astrolabe unit tests (schema gates, state machine, store verify, team isolation)
+        run: python -m unittest discover -s tests -p "test_astrolabe_*.py" -v
+      - name: astrolabe demo double run — stdout and work trees byte-identical (diff -r)
+        run: |
+          python examples/run_astrolabe_demo.py --work "$RUNNER_TEMP/astrolabe-a" > "$RUNNER_TEMP/astrolabe-a.log"
+          python examples/run_astrolabe_demo.py --work "$RUNNER_TEMP/astrolabe-b" > "$RUNNER_TEMP/astrolabe-b.log"
+          diff "$RUNNER_TEMP/astrolabe-a.log" "$RUNNER_TEMP/astrolabe-b.log" && echo ASTROLABE-DEMO-STDOUT-BYTE-IDENTICAL
+          diff -r "$RUNNER_TEMP/astrolabe-a" "$RUNNER_TEMP/astrolabe-b" && echo ASTROLABE-DEMO-TREE-BYTE-IDENTICAL

@@ -1,0 +1,1 @@
+{"engine": "toy-momentum-0.2.0", "exp_id": "E-3001", "hyp_id": "H-3001", "metrics": {"n_dates": 79, "rankic_mean": 0.0312, "rankic_tstat": 2.41}, "schema": "experiment_result", "settled_at": "2024-05-06", "snapshot_hash": "3f0a91be1e10a2f5c04db26ba3f22e28a2c4f9ff7762ab9c62a291d0a6ef5b10", "verdict": "pass", "window": "20240102:20240506"}

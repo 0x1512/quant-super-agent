@@ -1,0 +1,1 @@
+{"engine": "toy-liq-0.1.0", "exp_id": "E-4001", "hyp_id": "H-4001", "metrics": {"n_dates": 61, "spread_bps": 4.7}, "schema": "experiment_result", "settled_at": "2024-07-01", "snapshot_hash": "51ba2c9f0d7e6a45839f0cb1d2ea77f4c0be9ad3e8f19c02a4d5b6c7e8f90123", "verdict": "pass", "window": "20240401:20240701"}

@@ -1,0 +1,1 @@
+{"order_id": "ORD-4002", "params": {"metric": "net spread in bps after cost model", "settle_if": "net spread > 0 bps over 60 sessions", "universe": "bottom-half liquidity"}, "priority": 7, "type": "create"}

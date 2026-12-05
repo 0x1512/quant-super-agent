@@ -1,0 +1,2 @@
+{"order_id": "ORD-4001", "params": {"factor": "mom_10_1", "metric": "daily rank-IC, triple-gate partitions 60/20/20", "settle_if": "oos rank_ic > 0.02 (pre-declared)", "universe": "top300"}, "priority": 5, "type": "create"}
+{"order_id": "ORD-4001", "params": {"factor": "mom_10_1", "universe": "top300"}, "type": "transition"}

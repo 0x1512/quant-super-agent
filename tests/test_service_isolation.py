@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 ENGINE_PACKAGE = "qsa"
-SERVICE_PACKAGES = ("astrolabe", "stratum")   # wave 2 adds the first one
+SERVICE_PACKAGES = ("astrolabe", "stratum")   # both waves shipped
 
 # frozen anti-drift tripwire list (signed pre-review C1). Each entry maps
 # to a single-source-fact clause of the design card's seam table:
@@ -103,6 +103,9 @@ class TestServiceIsolation(unittest.TestCase):
                       "engine package missing — run from the repo root")
         self.assertIn("stratum", self.dirs,
                       "stratum package missing — this gate covers it")
+        self.assertIn("astrolabe", self.dirs,
+                      "astrolabe package missing — this gate covers it "
+                      "(shipped in wave 2)")
 
     # -- cross-package bare-word scan --------------------------------------
 
