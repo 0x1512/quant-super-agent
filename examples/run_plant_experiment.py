@@ -806,6 +806,7 @@ def _trial_row(tree: Path, world: str, trial: int, res: dict[str, Any],
         "world": world, "family": world_family(world),
         "unit": world_unit(world, trial), "trial": trial,
         "pre_registry_lines": pre_lines,
+        "budget": budget, "debate_rounds": DEBATE_ROUNDS,
         "unit_dir": str(trial_dir(tree, world, trial).relative_to(tree)),
         "run_log": str(run_log.relative_to(tree)),
         "admitted": admitted, "exp_id": exp_id, "rankic_mean": ic,
@@ -896,6 +897,7 @@ def _audit_run_log(run_log: Path,
                run_log.read_text(encoding="utf-8").splitlines()
                if line.strip()]
     chain_ok = True
+    pairing_violations: list[int] = []
     harness_hits: list[dict[str, Any]] = []
     carried_hits: list[dict[str, Any]] = []
     strength_hits: list[dict[str, Any]] = []
@@ -904,7 +906,18 @@ def _audit_run_log(run_log: Path,
     for e in entries:
         prompt_ok = (sha256_bytes((e["system"] + "\x00" + e["user"]).encode())
                      == e["prompt_sha256"])
-        resp_ok = sha256_bytes(e["response"].encode()) == e["response_sha256"]
+        # Paired-null invariant (audit 2.4-3): a tombstone row carries
+        # response=None AND response_sha256=None; an answered row
+        # carries both. A broken pairing is a VIOLATION, never a crash
+        # (the naive ``e["response"].encode()`` guard would blow up on
+        # exactly the corrupt row it was meant to catch).
+        if (e.get("response") is None) != (e.get("response_sha256") is None):
+            pairing_violations.append(e["seq"])
+            chain_ok = False
+            resp_ok = False
+        else:
+            resp_ok = (e.get("response_sha256") is None or
+                       sha256_bytes(e["response"].encode()) == e["response_sha256"])
         chain_ok = chain_ok and prompt_ok and resp_ok
         harness, carried, unknown = _split_prompt_layers(e["user"])
         if unknown:
@@ -922,7 +935,20 @@ def _audit_run_log(run_log: Path,
                                  for s in cb["strength_literals"])
     return {
         "run_log": str(run_log), "n_calls": len(entries),
+        # Split accounting (audit 2.4-4): n_calls keeps the ATTEMPT
+        # count (the full log, tombstones included); the answered /
+        # transport-error faces are explicit columns so the report can
+        # say "96 answered / 19 tombstones / 115 attempts" instead of
+        # letting the n_calls semantics drift silently. Note the
+        # governed-attempts-exhausted corner: throttled calls that
+        # never reach an LLM adapter are NOT transport errors here —
+        # they never enter a run log at all (governor-side account).
+        "n_calls_answered": sum(1 for e in entries
+                                if e.get("response") is not None),
+        "n_transport_errors": sum(1 for e in entries
+                                  if e.get("response") is None),
         "hash_chain_ok": chain_ok,
+        "response_pairing_violations": pairing_violations,
         "call1_sha": call1_sha,
         "call1_matches_expected": (call1_sha == expected_call1
                                    if expected_call1 else None),
@@ -967,7 +993,16 @@ def _replay_trial(base: Path, world_base: Path, scratch: Path,
                   row: dict[str, Any]) -> dict[str, Any]:
     """Replay one recorded trial through ReplayScriptedLLM: the loop must
     ask the exact same questions (prompt hashes) — otherwise the evidence
-    is invalid (design §2.4)."""
+    is invalid (design §2.4).
+
+    The replay budget and debate rounds come from the summary the
+    recording was made under (``row["budget"]`` /
+    ``row["debate_rounds"]``), never from the module defaults: with
+    tombstone bookkeeping an over-budget replay is now VISIBLE (the
+    extra attempts land as replay-side rows / tombstones and break the
+    sequence equality), whereas the old hole-skipping face silently
+    swallowed the divergence.
+    """
     world = row["world"]
     unit_tree = Path(scratch) / "unit"
     reg_prefix = Path(scratch) / "registry.jsonl"
@@ -978,14 +1013,16 @@ def _replay_trial(base: Path, world_base: Path, scratch: Path,
         reg_prefix.write_text(
             "\n".join(lines[:row["pre_registry_lines"]]) + "\n",
             encoding="utf-8")
+    budget = int(row.get("budget") or BUDGET)
+    rounds = int(row.get("debate_rounds", DEBATE_ROUNDS))
     pairs = load_transcript(Path(base) / row["run_log"])
     llm = ReplayScriptedLLM(pairs, run_log=unit_tree / "run_log.jsonl")
     detail: str | None = None
     try:
         run_order(unit_tree, world_snapshot_dir(world_base, world),
-                  ORDER_TEMPLATE, llm, budget=BUDGET,
+                  ORDER_TEMPLATE, llm, budget=budget,
                   family=world_family(world), registry_path=reg_prefix,
-                  roles=DEFAULT_ROLES, debate_rounds=DEBATE_ROUNDS,
+                  roles=DEFAULT_ROLES, debate_rounds=rounds,
                   verbose=False)
     except Exception as exc:  # noqa: BLE001 — the replay must not crash it
         detail = f"{type(exc).__name__}: {exc}"
@@ -994,13 +1031,31 @@ def _replay_trial(base: Path, world_base: Path, scratch: Path,
         return [json.loads(l)["prompt_sha256"] for l in
                 path.read_text(encoding="utf-8").splitlines() if l.strip()]
 
+    def _count_rows(path: Path) -> tuple[int, int]:
+        rows = [json.loads(l) for l in
+                path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        answered = sum(1 for e in rows if e.get("response") is not None)
+        return answered, len(rows) - answered
+
     replayed = _shas(unit_tree / "run_log.jsonl")
     originals = _shas(Path(base) / row["run_log"])
     sequence_ok = replayed == originals
+    rec_answered, rec_tombstones = _count_rows(Path(base) / row["run_log"])
+    rep_answered, rep_tombstones = _count_rows(unit_tree / "run_log.jsonl")
     text = detail or ""
     clean = (sequence_ok and "replay prompt mismatch" not in text)
     return {"world": world, "trial": row["trial"], "ok": clean,
-            "sequence_identical": sequence_ok, "detail": detail}
+            "sequence_identical": sequence_ok,
+            # 115:115 strict accounting WITH the holes: the replay's own
+            # log carries a tombstone at every recorded tombstone
+            # position (BaseLLM.complete re-books the re-raised error),
+            # so sequence equality is now hole-strict, not hole-skipping.
+            "recorded_calls": len(originals),
+            "recorded_answered": rec_answered,
+            "recorded_transport_errors": rec_tombstones,
+            "replayed_answered": rep_answered,
+            "replayed_transport_errors": rep_tombstones,
+            "detail": detail}
 
 
 def _daily_ic_series(frame: engine.Frame,
@@ -1286,7 +1341,10 @@ def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
         record = {
             "unit": row["unit"], "world": row["world"],
             "trial": row["trial"], "n_calls": audit["n_calls"],
+            "n_calls_answered": audit["n_calls_answered"],
+            "n_transport_errors": audit["n_transport_errors"],
             "hash_chain_ok": audit["hash_chain_ok"],
+            "response_pairing_violations": audit["response_pairing_violations"],
             "call1_sha": audit["call1_sha"],
             "call1_matches_expected": audit["call1_matches_expected"],
             "harness_authored_hits": audit["harness_authored_hits"],
@@ -1297,6 +1355,10 @@ def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
         units.append(record)
         if not audit["hash_chain_ok"]:
             violations.append(f"{row['unit']}: hash chain broken")
+        if audit["response_pairing_violations"]:
+            violations.append(
+                f"{row['unit']}: response/response_sha256 pairing broken "
+                f"at seq {audit['response_pairing_violations'][:5]}")
         if audit["call1_matches_expected"] is False:
             violations.append(f"{row['unit']}: call-1 hash != expected")
         if audit["harness_authored_hits"] or audit["strength_literal_hits"]:
@@ -1324,6 +1386,21 @@ def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
     purity = {"units": units, "worlds": worlds_report,
               "verdict": "clean" if not violations else "violation",
               "violations": violations}
+    # Transport reconciliation (D4, GateKeeper 2.4-2 — report-only row,
+    # NOT a violation gate): the run-log face and the governor face must
+    # tell the same story — every transport error the governor counted
+    # has to appear as a tombstone in some unit's run log. Throttled
+    # calls that never reach an adapter are governor-side only and
+    # never enter a run log; that corner is governor["throttled"], not
+    # transport_errors.
+    governor = summary.get("governor") or {}
+    purity["transport_reconciliation"] = {
+        "run_log_transport_errors": sum(u["n_transport_errors"] for u in units),
+        "governor_transport_errors": governor.get("transport_errors"),
+        "match": (governor.get("transport_errors") is None
+                  or sum(u["n_transport_errors"] for u in units)
+                  == governor.get("transport_errors")),
+    }
     _write_json(out / "purity_report.json", purity, indent=2)
 
     m1 = [_m1_identity_check(tree, world_base, row)

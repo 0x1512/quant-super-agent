@@ -327,34 +327,55 @@ class GovernedFlashLLM(OpenAICompatLLM):
 
 
 # ------------------------------------------------------- replay harness
-def load_transcript(path: Path) -> list[tuple[str, str]]:
-    """Read a run log (JSONL) into ``[(prompt_sha256, response), …]`` in
-    sequence order — the replay face of a recorded run."""
-    pairs: list[tuple[str, str]] = []
+def load_transcript(path: Path) -> list[tuple[str, str | None, str | None]]:
+    """Read a run log (JSONL) into ``[(prompt_sha256, response,
+    transport_error), …]`` in sequence order — the replay face of a
+    recorded run.
+
+    ``response=None`` marks a recorded transport hole (a tombstone row);
+    its ``transport_error`` text is what the replay re-raises verbatim.
+    Old-format logs (no ``transport_error`` key) replay exactly as
+    before — every row is an answered call.
+    """
+    triples: list[tuple[str, str | None, str | None]] = []
     with Path(path).open("r", encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             entry = json.loads(line)
-            pairs.append((entry["prompt_sha256"], entry["response"]))
-    return pairs
+            triples.append((entry["prompt_sha256"], entry.get("response"),
+                            entry.get("transport_error")))
+    return triples
 
 
 class ReplayScriptedLLM(ScriptedLLM):
     """ScriptedLLM that verifies each prompt against the recording
-    before serving the recorded response.
+    before serving the recorded response — INCLUDING the recorded
+    transport failures: a tombstone position re-raises the RECORDED
+    error text verbatim (no replay-side exemption, design §2.4).
 
     The hash check is what makes the P2b claim honest: a replay only
     counts as the same run if the loop asked the same questions. A
     divergent prompt raises immediately instead of silently desyncing
-    the response queue.
+    the response queue. Re-raising the recorded error byte-identically
+    is what keeps later prompts aligned: the mining loop embeds
+    ``str(exc)`` into the next history block, so the live and replay
+    conversations stay byte-equal without depending on the replay
+    environment reproducing the original transport fault.
     """
 
-    def __init__(self, pairs: list[tuple[str, str]],
+    def __init__(self, triples: list[tuple[str, str | None, str | None]],
                  run_log: Path | None = None) -> None:
-        super().__init__([response for _, response in pairs], run_log)
-        self._prompt_shas = [sha for sha, _ in pairs]
+        # NOTE: the recording is served BY CURSOR POSITION, not by
+        # ScriptedLLM's pop-in-order queue — a tombstone slot carries no
+        # response (None), and the call that re-raises the recorded
+        # error must not consume a queue entry, or every later call
+        # desyncs by one slot.
+        super().__init__([], run_log)
+        self._responses = [response for _, response, _ in triples]
+        self._prompt_shas = [sha for sha, _, _ in triples]
+        self._transport_errors = [err for _, _, err in triples]
         self._cursor = 0
 
     def _complete(self, system: str, user: str) -> str:
@@ -366,8 +387,19 @@ class ReplayScriptedLLM(ScriptedLLM):
             raise LLMError(
                 f"replay prompt mismatch at call {self._cursor + 1}: "
                 "the loop diverged from the recorded conversation")
+        err = self._transport_errors[self._cursor]
+        response = self._responses[self._cursor]
         self._cursor += 1
-        return super()._complete(system, user)
+        if err is not None:
+            # Tombstone position: re-raise the recorded error text
+            # VERBATIM. BaseLLM.complete then tombstones the replay's
+            # own run log at the same position, so the replayed log
+            # aligns 1:1 with the recording (holes included).
+            raise LLMError(err)
+        if response is None:
+            raise LLMError("corrupt recording: tombstone row without "
+                           f"transport_error at call {self._cursor}")
+        return response
 
 
 # -------------------------------------------------------------- phase p0
@@ -602,6 +634,10 @@ def _unit_metrics(family: str, res: dict[str, Any], llm: Any,
         "wall_s": round(wall, 3),
         "run_log": _rel(run_log_path, work),
         "run_log_entries": len(entries),
+        "run_log_entries_answered": sum(1 for e in entries
+                                        if e.get("response") is not None),
+        "run_log_entries_transport_errors": sum(
+            1 for e in entries if e.get("response") is None),
     }
 
 
@@ -818,14 +854,14 @@ def _replay_sources(work: Path) -> list[dict[str, Any]]:
                             "order": meta["order"],
                             "budget": meta["budget"],
                             "debate_rounds": meta.get("debate_rounds", 1),
-                            "pairs": load_transcript(log_path)})
+                            "triples": load_transcript(log_path)})
     return sources
 
 
 def _replay_worker(job: dict[str, Any]) -> str:
     """Pool target: rebuild the unit from its recorded transcript and
     return the byte-identity digest of its output tree."""
-    llm = ReplayScriptedLLM(job["pairs"], run_log=Path(job["unit_dir"])
+    llm = ReplayScriptedLLM(job["triples"], run_log=Path(job["unit_dir"])
                             / "run_log.jsonl")
     run_order(Path(job["unit_dir"]), Path(job["snapshot"]), job["order"],
               llm, budget=job["budget"], family=job["family"],
@@ -864,7 +900,7 @@ def phase_p2b(work: Path, snapshot_dir: Path) -> dict[str, Any]:
         jobs = [{"unit_dir": str(k_root / f"{s['tag']}_{s['family']}"),
                  "snapshot": str(snapshot_dir), "order": s["order"],
                  "budget": s["budget"], "debate_rounds": s["debate_rounds"],
-                 "family": s["family"], "pairs": s["pairs"]}
+                 "family": s["family"], "triples": s["triples"]}
                 for s in sources]
         digests = _replay_map(jobs, min(k, len(jobs)))
         aggregate = hashlib.sha256()
