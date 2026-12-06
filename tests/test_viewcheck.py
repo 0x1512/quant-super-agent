@@ -861,6 +861,109 @@ class TestGateCrossBranch(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(any("E.verdict" in x for x in errs), errs)
 
+    # -- U2 (ruling 2026-12-06): registered standalone bar enters the ------
+    # -- family arithmetic at every N (max(standalone, z_N)) ---------------
+
+    def _sig_h(self, hyp_id, bar_line):
+        h = self.w.h_card(hyp_id=hyp_id, factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        h["view"] = dict(h["view"])
+        h["view"]["significance"] = {
+            "standalone_bar": bar_line,
+            "family_rule": "Bonferroni floor at N (alpha=0.05, two-sided); "
+                           "family bar = max(standalone, z_N)",
+        }
+        return h
+
+    def test_standalone_bar_registered_spellings_parse(self):
+        h0 = self.w.h_card()  # no significance block -> None (scoping)
+        self.assertIsNone(viewcheck.parse_standalone_bar(h0))
+        self.assertEqual(viewcheck.parse_standalone_bar(self._sig_h(
+            "H-2100", "|rankic_tstat| >= 2.0 (baseline)")), 2.0)
+        self.assertEqual(viewcheck.parse_standalone_bar(self._sig_h(
+            "H-2100", "|rankic_tstat| >= 2.5758 (view-level stricter bar, "
+            "x5 correction)")), 2.5758)
+        self.assertEqual(viewcheck.parse_standalone_bar(self._sig_h(
+            "H-2100", "baseline 2.0 binds only the directional t component "
+            "(N5 scoping)")), 2.0)
+        with self.assertRaises(viewcheck.ViewcheckError):
+            viewcheck.parse_standalone_bar(self._sig_h("H-2100", "t big"))
+
+    def test_standalone_floor_bites_at_n1(self):
+        m = {"rankic_mean": 0.5, "rankic_tstat": 1.5, "n_dates": 60,
+             "coverage": 0.9}  # threshold (>= -10) passes, |t| < 2.0
+        v_plain, _ = deflation.deflated_evaluate(_ADMISSION, m, 1)
+        self.assertEqual(v_plain, "pass")  # default: historical behavior
+        v_floor, reasons = deflation.deflated_evaluate(
+            _ADMISSION, m, 1, standalone_floor=2.0)
+        self.assertEqual(v_floor, "fail")
+        self.assertTrue(any("standalone floor 2.0" in r for r in reasons))
+
+    def test_gate_applies_registered_bar(self):
+        bar = ("|rankic_tstat| >= 4.0 (view-level stricter bar, correction "
+               "declared: test)")
+        h = self._sig_h("H-2101", bar)
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["exp_id"] = "E-2101"
+        t = e["metrics"]["rankic_tstat"]
+        self.assertLess(abs(t), 4.0)  # the registered bar actually bites
+        # one registration; the same registry gates both verdict claims
+        reg = self.w.registry(f"r-{h['hyp_id']}.jsonl", h)
+        e_plain = dict(e)
+        e_plain["verdict"] = "pass"   # what the arithmetic says without U2
+        hp = self.w.dir / f"{h['hyp_id']}.json"
+        ep = self.w.dir / f"{h['hyp_id']}-e.json"
+        hp.write_text(json.dumps(h, indent=2) + "\n")
+        ep.write_text(json.dumps(e_plain, indent=2) + "\n")
+        ok, errs = gate(hp, ep, self.w.snap, registry_path=reg)
+        self.assertFalse(ok)
+        self.assertTrue(any("deflation" in x for x in errs), errs)
+        e_floor = dict(e)
+        e_floor["verdict"], _ = deflation.deflated_evaluate(
+            h["admission"], e["metrics"], 1, standalone_floor=4.0)
+        ep.write_text(json.dumps(e_floor, indent=2) + "\n")
+        ok, errs = gate(hp, ep, self.w.snap, registry_path=reg)
+        self.assertTrue(ok, errs)
+
+    # -- U1 (ruling 2026-12-06): materialized top-level oos_window is ------
+    # -- the one-shot settle claim the gate checks like the settle path ----
+
+    def test_gate_oos_window_matches_schedule(self):
+        h = self.w.h_card(hyp_id="H-2102", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        h["oos_window"] = "20220101:20220131"
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["exp_id"] = "E-2102"
+        e["oos_window"] = h["oos_window"]
+        ok, errs = self._gated(h, e)
+        self.assertTrue(ok, errs)
+
+    def test_gate_oos_window_swap_refused_by_name(self):
+        h = self.w.h_card(hyp_id="H-2103", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        h["oos_window"] = "20220101:20220131"
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["exp_id"] = "E-2103"
+        e["oos_window"] = "20220201:20220228"
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("E.oos_window" in x and "swapped" in x
+                            for x in errs), errs)
+
+    def test_gate_oos_window_unregistered_slice_refused(self):
+        h = self.w.h_card(hyp_id="H-2104", factor_code=TOM_CODE,
+                          evaluator="engine.evaluate_signal (conditioned "
+                                    "subsample)")
+        e = self._cross_e(h, EXEC_TOM_CODE)
+        e["exp_id"] = "E-2104"
+        e["oos_window"] = "20220101:20220131"  # hypothesis registered none
+        ok, errs = self._gated(h, e)
+        self.assertFalse(ok)
+        self.assertTrue(any("never registered" in x for x in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

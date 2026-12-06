@@ -99,6 +99,15 @@ class Registry:
         pin check for those legacy entries)."""
         return self._hyp_windows.get(hyp_id)
 
+    def hyp_oos_window(self, hyp_id: str) -> str | None:
+        """The one-shot OOS slice registered for *hyp_id* (its schedule
+        entry), or None when the hypothesis registered no slice."""
+        for en in self.entries:
+            if (en.get("type") == "hypothesis"
+                    and en.get("hyp_id") == hyp_id):
+                return en.get("oos_window")
+        return None
+
     def record_review(self, r: dict[str, Any]) -> None:
         """Append a debate R card (bull/bear) — evidence trail, not a trial.
 

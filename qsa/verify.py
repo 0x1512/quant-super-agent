@@ -181,6 +181,30 @@ def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
                     reg.check_oos_available(oos_win)
                 except registry.RegistryError as exc:
                     errs.append(f"ledger: {exc}")
+            # U1 (viewcheck settle ruling 2026-12-06): a materialized
+            # top-level oos_window is the one-shot settle claim itself. It
+            # must name exactly the slice the hypothesis registered (a
+            # different window is a post-registration swap) and must still
+            # be available (one-shot: the gate refuses an overlap exactly
+            # like the settle path does).
+            e_oos_top = e.get("oos_window")
+            if isinstance(e_oos_top, str) and e_oos_top:
+                sched = reg.hyp_oos_window(h.get("hyp_id", ""))
+                if sched is None:
+                    errs.append(
+                        f"E.oos_window {e_oos_top!r} claims a slice the "
+                        f"hypothesis never registered — experiments settle "
+                        f"only over pre-registered OOS slices")
+                elif e_oos_top != sched:
+                    errs.append(
+                        f"E.oos_window {e_oos_top!r} != registered schedule "
+                        f"{sched!r} — the settle slice was swapped after "
+                        f"registration")
+                else:
+                    try:
+                        reg.check_oos_available(e_oos_top)
+                    except registry.RegistryError as exc:
+                        errs.append(f"ledger: {exc}")
             family = h.get("family", "default")
             n_trials = reg.n_trials(family) + 1
 
@@ -191,8 +215,20 @@ def gate(hypothesis_path: Path, result_path: Path, snapshot_dir: Path,
             errs.append(f"H.admission: {exc}")
         else:
             if registry_path is not None:
+                # U2 (viewcheck settle ruling 2026-12-06): a card face that
+                # registers a standalone significance bar brings that bar
+                # into the family arithmetic — the registered family bar is
+                # max(standalone, z_N) at every N, so the baseline also
+                # binds the family's first trial. Cards without a
+                # significance block keep the exact historical behavior.
+                sb = None
+                try:
+                    sb = viewcheck.parse_standalone_bar(h)
+                except viewcheck.ViewcheckError as exc:
+                    errs.append(f"H.view.significance: {exc}")
                 expected, reasons = deflation.deflated_evaluate(
-                    h["admission"], e.get("metrics", {}), n_trials)
+                    h["admission"], e.get("metrics", {}), n_trials,
+                    standalone_floor=sb or 0.0)
             else:
                 expected, reasons = admission.evaluate(
                     h["admission"], e.get("metrics", {}))

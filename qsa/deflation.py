@@ -48,21 +48,28 @@ def _direction(admission: dict[str, Any]) -> str:
 
 
 def deflated_evaluate(admission: dict[str, Any], metrics: dict[str, Any],
-                      n_trials: int) -> tuple[str | None, list[str]]:
+                      n_trials: int,
+                      standalone_floor: float = 0.0
+                      ) -> tuple[str | None, list[str]]:
     """:func:`qsa.admission.evaluate`, plus the Bonferroni floor at N trials.
 
-    With a single trial this is exactly the plain evaluation; deflation only
-    bites when the ledger says the family has been mined before.
+    With a single trial and ``standalone_floor=0.0`` (the default) this is
+    exactly the plain evaluation; deflation only bites when the ledger says
+    the family has been mined before — or when the card's face registers a
+    standalone significance bar (``standalone_floor`` > 0, U2 ruling
+    2026-12-06): the registered family bar is then
+    ``max(standalone, z_N)`` at every N, so the baseline bar also binds the
+    family's first trial instead of leaving N=1 deflation-free.
     """
     verdict, reasons = evaluate(admission, metrics)
     if verdict is None:
         return None, reasons
-    if n_trials >= 2:
+    floor = max(bonferroni_tstat_floor(n_trials), standalone_floor or 0.0)
+    if floor > 0.0:
         t = metrics.get("rankic_tstat")
         if isinstance(t, bool) or not isinstance(t, (int, float)):
             return None, ["deflation requires 'rankic_tstat' in metrics "
-                          "once a family has multiple trials"]
-        floor = bonferroni_tstat_floor(n_trials)
+                          "once a family bar is positive"]
         direction = _direction(admission)
         needed = t >= floor if direction == "pos" else (
             t <= -floor if direction == "neg" else abs(t) >= floor)
@@ -71,8 +78,11 @@ def deflated_evaluate(admission: dict[str, Any], metrics: dict[str, Any],
             sign = {"pos": f"rankic_tstat={t} < floor",
                     "neg": f"rankic_tstat={t} > -floor",
                     "any": f"|rankic_tstat|={t} < floor"}[direction]
+            basis = (f"standalone floor {round(standalone_floor, 4)}"
+                     if standalone_floor > bonferroni_tstat_floor(n_trials)
+                     else f"Bonferroni at N={n_trials}, "
+                          f"family-wise alpha={ALPHA}")
             reasons = list(reasons) + [
-                f"deflation: {sign} {round(floor, 4)} (Bonferroni at N={n_trials}, "
-                f"family-wise alpha={ALPHA}) — earlier trials in this family "
-                f"raise the bar"]
+                f"deflation: {sign} {round(floor, 4)} ({basis}) — the "
+                f"registered family bar is max(standalone, z_N)"]
     return verdict, reasons

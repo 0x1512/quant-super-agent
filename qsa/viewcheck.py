@@ -325,6 +325,54 @@ def block_summary(blocks: list[dict[str, Any]], n_window_days: int
     }
 
 
+# ------------------------------------------------- registered family bar
+
+#: the registered standalone significance bar spellings on the frozen card
+#: faces (registration_record.bars_note: "standalone |rankic_tstat| >= 2.0
+#: baseline (V06 stricter x5-corrected 2.5758 ...) + family Bonferroni floor
+#: max(standalone, z_N)"). Two registered forms exist; anything else is a
+#: two-stories refusal, never a guess.
+_STANDALONE_BAR_RE = re.compile(
+    r"\|rankic_tstat\|\s*>=\s*([0-9]+(?:\.[0-9]+)?)")
+_STANDALONE_BAR_BASELINE_RE = re.compile(
+    r"^baseline\s+([0-9]+(?:\.[0-9]+)?)\s+binds")
+
+
+def parse_standalone_bar(h: dict[str, Any]) -> float | None:
+    """Machine-read the registered standalone significance bar off a
+    hypothesis card's ``view.significance.standalone_bar`` face line
+    (U2 ruling 2026-12-06: the registered family bar is
+    ``max(standalone, z_N)``, so this floor must enter the admission
+    arithmetic at N=1 too, not only the Bonferroni floor at N>=2).
+
+    Returns None for cards that register no significance block (all
+    non-viewcheck scenarios keep their exact historical behavior); raises
+    for a card that carries the block in an unregistered spelling."""
+    view = h.get("view")
+    if not isinstance(view, dict):
+        return None
+    sig = view.get("significance")
+    if not isinstance(sig, dict):
+        return None
+    face = sig.get("standalone_bar")
+    if not isinstance(face, str) or not face.strip():
+        raise ViewcheckError(
+            "H.view.significance.standalone_bar is present but not a "
+            "registered bar string — two stories")
+    m = _STANDALONE_BAR_RE.search(face) or _STANDALONE_BAR_BASELINE_RE.search(face)
+    if m is None:
+        raise ViewcheckError(
+            f"H.view.significance.standalone_bar {face!r} matches no "
+            f"registered bar spelling — the face must declare "
+            f"'|rankic_tstat| >= <bar>' (or the N5 'baseline <bar> binds' "
+            f"form) for the family bar to be mechanical")
+    bar = float(m.group(1))
+    if bar <= 0:
+        raise ViewcheckError(
+            f"standalone bar {bar} is degenerate (<= 0)")
+    return bar
+
+
 # ----------------------------------------------------------- evaluation
 
 
@@ -949,10 +997,10 @@ def recompute_cross_block(snapshot_dir: str | Path, h: dict[str, Any],
 
 
 __all__ = ["EVAL_ID", "CROSS_EVAL_ID", "ViewcheckError", "parse_spec",
-           "parse_cross_spec", "load_series", "load_extra_highs",
-           "zscore_rolling", "forward_return", "leadlag_block_corr",
-           "block_summary", "compute_block", "recompute_timeseries_block",
-           "evaluate_timeseries", "diagnose_lag", "build_spec_signal",
-           "recompute_spec_card", "evaluate_cross", "recompute_cross",
-           "cross_block", "recompute_cross_block", "b9_row",
+           "parse_cross_spec", "parse_standalone_bar", "load_series",
+           "load_extra_highs", "zscore_rolling", "forward_return",
+           "leadlag_block_corr", "block_summary", "compute_block",
+           "recompute_timeseries_block", "evaluate_timeseries", "diagnose_lag",
+           "build_spec_signal", "recompute_spec_card", "evaluate_cross",
+           "recompute_cross", "cross_block", "recompute_cross_block", "b9_row",
            "honest_failure_rate", "render_b9_markdown"]

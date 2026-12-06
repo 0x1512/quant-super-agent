@@ -14,7 +14,9 @@
   "properties": {
     "schema": {
       "type": "string",
-      "enum": ["experiment_result"]
+      "enum": [
+        "experiment_result"
+      ]
     },
     "exp_id": {
       "type": "string",
@@ -50,12 +52,20 @@
     "oos": {
       "type": "object"
     },
+    "oos_window": {
+      "type": "string",
+      "pattern": "^[0-9]{8}:[0-9]{8}$"
+    },
     "review": {
       "type": "object"
     },
     "verdict": {
       "type": "string",
-      "enum": ["pass", "fail", "inconclusive"]
+      "enum": [
+        "pass",
+        "fail",
+        "inconclusive"
+      ]
     },
     "settled_at": {
       "type": "string",
