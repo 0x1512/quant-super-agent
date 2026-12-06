@@ -5,7 +5,10 @@ Covers: world byte determinism against the sealed Appendix A table,
 positive-control thresholds (with the null counterexample that must FAIL),
 banned-term purity scans (with a poisoned negative), call-1 four-arm
 prompt-hash equality, metrics math (Wilson / rule-of-three / matched bands
-/ upgrade trigger), sealed-table invariants, and the pw2 env + cap seals.
+/ upgrade trigger), sealed-table invariants, the pw2 env + cap seals, and
+the declared digest caliber (explicit evidence enumeration, declared
+exclusions, the worlds.json-vs-worlds/ byte-order collision, and the
+tree-external transport-health ledger).
 
 Double-green requirement: runs under pytest on 3.12 and under
 ``python3.10 -m unittest`` — no 3.11+ APIs anywhere.
@@ -18,6 +21,7 @@ import os
 import sys
 import tempfile
 import unittest
+from fnmatch import fnmatch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -352,6 +356,65 @@ class EndToEndScriptedRehearsal(unittest.TestCase):
                 self.assertEqual(u["response_pairing_violations"], [])
             self.assertEqual(
                 purity["transport_reconciliation"]["match"], True)
+            # declared digest caliber (seal §1.6 rework): the manifest's
+            # tree_digest must be third-party recomputable from the
+            # published patterns + byte-order sort, with sanity counters,
+            # and the sealed outputs get their own digest over FINAL bytes
+            assert_manifest_digests(self, manifest, work / "rehearsal",
+                                    offline_no_transport_health=True)
+
+
+def reference_digest(root, patterns):
+    """Independent reimplementation of the declared caliber: files
+    matching ``patterns`` (fnmatch on POSIX relative paths), sorted by
+    relative-path UTF-8 bytes, sha256 over rel + 0x00 + bytes."""
+    items = []
+    for p in Path(root).rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        if any(fnmatch(rel, pat) for pat in patterns):
+            items.append((rel, p))
+    h = hashlib.sha256()
+    for rel, p in sorted(items, key=lambda rp: rp[0].encode("utf-8")):
+        h.update(rel.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(p.read_bytes())
+    return h.hexdigest(), len(items), sum(p.stat().st_size
+                                          for _, p in items)
+
+
+def assert_manifest_digests(test, manifest, tree, *,
+                            offline_no_transport_health=False):
+    """Assert a sealed manifest's digest block against an independent
+    recomputation from the caliber the manifest itself publishes."""
+    caliber = manifest["tree_digest_caliber"]
+    patterns = caliber["include_patterns"]
+    self_patterns = list(rpe.EVIDENCE_DIGEST_PATTERNS)
+    test.assertEqual(patterns, self_patterns)
+    test.assertEqual(caliber["caliber_id"], rpe.EVIDENCE_DIGEST_CALIBER_ID)
+    # the exclusion is structural: no declared pattern may match pw3's
+    # own outputs (manifest self-reference + sealed outputs)
+    for excl in caliber["excluded_by_enumeration"]:
+        for pat in self_patterns:
+            test.assertFalse(fnmatch(excl, pat),
+                             f"pattern {pat!r} matches excluded {excl!r}")
+    digest, n_files, total = reference_digest(tree, patterns)
+    test.assertEqual(manifest["tree_digest"], digest)
+    test.assertEqual(manifest["tree_digest_n_files"], n_files)
+    test.assertEqual(manifest["tree_digest_total_bytes"], total)
+    test.assertGreater(n_files, 0)
+    # sealed outputs: exactly purity_report.json + metrics.json, digested
+    # AFTER their final bytes exist (the manifest is written last)
+    so_patterns = tuple(caliber["sealed_outputs_patterns"])
+    test.assertEqual(so_patterns, tuple(rpe.SEALED_OUTPUT_PATTERNS))
+    so_digest, so_n, so_bytes = reference_digest(tree, so_patterns)
+    test.assertEqual(so_n, 2)
+    test.assertEqual(manifest["sealed_outputs_digest"], so_digest)
+    test.assertEqual(manifest["sealed_outputs_n_files"], so_n)
+    test.assertEqual(manifest["sealed_outputs_total_bytes"], so_bytes)
+    if offline_no_transport_health:
+        test.assertIsNone(manifest["transport_health"])
 
 
 class TombstoneReplayAudit(unittest.TestCase):
@@ -482,6 +545,111 @@ class TombstoneReplayAudit(unittest.TestCase):
         audit = rpe._audit_run_log(poisoned, expected_call1=None)
         self.assertFalse(audit["hash_chain_ok"])
         self.assertEqual(audit["response_pairing_violations"], [2])
+
+
+class DigestCaliber(unittest.TestCase):
+    """Seal §1.6 rework regressions: explicit evidence enumeration,
+    declared exclusions, worlds.json-vs-worlds/ byte-order collision,
+    and the tree-external transport-health ledger."""
+
+    def _build_evidence_tree(self, root: Path) -> None:
+        """A miniature experiment tree with the collision shape: a
+        worlds.json FILE and a worlds/ DIRECTORY side by side, plus the
+        three pw3 outputs the enumeration must exclude."""
+        (root / "worlds" / "w0" / "snapshot").mkdir(parents=True)
+        (root / "w0" / "t01").mkdir(parents=True)
+        (root / "worlds.json").write_bytes(b'{"worlds": {}}\n')
+        (root / "worlds" / "w0" / "snapshot" / "MANIFEST.json"
+         ).write_bytes(b'{"start": "2024-01-02"}\n')
+        (root / "worlds" / "w0" / "snapshot" / "daily.csv"
+         ).write_bytes(b"d,c\n")
+        (root / "w0" / "registry.jsonl").write_bytes(b'{"hyp": 1}\n')
+        (root / "w0" / "t01" / "run_log.jsonl"
+         ).write_bytes(b'{"seq": 1}\n')
+        (root / "pc.json").write_bytes(b'{"verdict": "pass"}\n')
+        (root / "pw2_summary.json").write_bytes(b'{"rows": []}\n')
+        (root / "manifest.json").write_bytes(b'{"sealed_at": "X"}\n')
+        (root / "purity_report.json").write_bytes(b'{"verdict": "clean"}\n')
+        (root / "metrics.json").write_bytes(b'{"verdict": "criteria_met"}\n')
+
+    def test_worlds_collision_and_exclusions_in_evidence_digest(self):
+        with tempfile.TemporaryDirectory(prefix="plant-caliber-") as td:
+            tree = Path(td) / "exp"
+            self._build_evidence_tree(tree)
+            evidence = rpe.evidence_tree_digest(tree)
+            ref, n_files, total = reference_digest(
+                tree, rpe.EVIDENCE_DIGEST_PATTERNS)
+            # byte-order recomputation from the published patterns hits
+            self.assertEqual(evidence.digest, ref)
+            self.assertEqual(evidence.n_files, n_files)
+            self.assertEqual(evidence.total_bytes, total)
+            # the three pw3 outputs are out of coverage BY ENUMERATION:
+            # rewriting them cannot move the evidence digest
+            (tree / "manifest.json").write_bytes(b'{"sealed_at": "Y"}\n')
+            (tree / "purity_report.json").write_bytes(b'{"verdict": "v"}\n')
+            (tree / "metrics.json").write_bytes(b'{"verdict": "x"}\n')
+            self.assertEqual(rpe.evidence_tree_digest(tree).digest, ref)
+            # an evidence file moving DOES move the digest
+            (tree / "w0" / "t01" / "run_log.jsonl"
+             ).write_bytes(b'{"seq": 2}\n')
+            self.assertNotEqual(rpe.evidence_tree_digest(tree).digest, ref)
+            # discriminator: byte order != PurePath segment order on a
+            # tree that carries BOTH worlds.json and worlds/ — the whole
+            # point of pinning the sort
+            h = hashlib.sha256()
+            for p in sorted(tree.rglob("*")):
+                if p.is_file() and any(fnmatch(
+                        p.relative_to(tree).as_posix(), pat)
+                        for pat in rpe.EVIDENCE_DIGEST_PATTERNS):
+                    h.update(str(p.relative_to(tree)).encode("utf-8"))
+                    h.update(b"\x00")
+                    h.update(p.read_bytes())
+            self.assertNotEqual(rpe.evidence_tree_digest(tree).digest,
+                                h.hexdigest())
+
+    def test_sealed_outputs_digest_covers_final_bytes_only(self):
+        with tempfile.TemporaryDirectory(prefix="plant-sealed-out-") as td:
+            tree = Path(td) / "exp"
+            self._build_evidence_tree(tree)
+            so = rpe.sealed_outputs_digest(tree)
+            self.assertEqual(so.n_files, 2)
+            ref, _, total = reference_digest(
+                tree, rpe.SEALED_OUTPUT_PATTERNS)
+            self.assertEqual(so.digest, ref)
+            self.assertEqual(so.total_bytes, total)
+            # pw3 outputs are the ONLY inputs; evidence files are not
+            (tree / "pc.json").write_bytes(b'{"verdict": "pass"}\n')
+            self.assertEqual(rpe.sealed_outputs_digest(tree).digest, ref)
+
+    def test_transport_health_lives_outside_the_tree(self):
+        with tempfile.TemporaryDirectory(prefix="plant-th-") as td:
+            work = Path(td) / "exp"
+            work.mkdir()
+            self.assertIsNone(rpe.transport_health_seal(work))
+            rpe._append_transport_health(
+                work, {"phase": "pw2", "event": "start"})
+            rpe._append_transport_health(
+                work, {"phase": "pw2", "event": "end"})
+            path = rpe.transport_health_path(work)
+            # outside the tree by construction, name-suffixed sibling
+            self.assertEqual(path, work.parent / "exp.transport_health.jsonl")
+            self.assertFalse(path.is_relative_to(work))
+            self.assertFalse(any(
+                pat in ("*", "**") or fnmatch(
+                    path.relative_to(work.parent).as_posix(), pat)
+                for pat in rpe.EVIDENCE_DIGEST_PATTERNS))
+            seal = rpe.transport_health_seal(work)
+            self.assertTrue(seal["outside_tree"])
+            self.assertEqual(seal["path"], "exp.transport_health.jsonl")
+            self.assertEqual(seal["rows"], 2)
+            self.assertEqual(seal["sha256"], hashlib.sha256(
+                path.read_bytes()).hexdigest())
+            rows = [json.loads(line) for line in
+                    path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()]
+            self.assertEqual([r["event"] for r in rows],
+                             ["start", "end"])
+            self.assertTrue(all(r["ts"].endswith("Z") for r in rows))
 
 
 if __name__ == "__main__":

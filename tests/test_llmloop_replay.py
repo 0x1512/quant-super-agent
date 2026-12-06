@@ -186,6 +186,103 @@ class ReplayHarness(unittest.TestCase):
         (b / "card.json").write_bytes(b'{"x": 2}\n')
         self.assertNotEqual(runner.tree_digest(a), runner.tree_digest(b))
 
+    # ------------------------------------------------------------ digest
+    # caliber regression: the tool must sort by the UTF-8 BYTES of the
+    # relative POSIX path (third-party recomputable), never by PurePath
+    # segment order. worlds.json vs worlds/ is the canonical collision —
+    # segment order sorts the whole worlds/ directory BEFORE worlds.json
+    # ("worlds" < "worlds.json" segmentwise), byte order puts worlds.json
+    # first ("." = 0x2E < "/" = 0x2F). A tree carrying both sorts
+    # differently under the two orders, so a regression to segment order
+    # flips the digest and these assertions fail.
+
+    @staticmethod
+    def _reference_digest(root, patterns=(), exclude=()):
+        """Independent reimplementation of the declared caliber:
+        sha256(rel path UTF-8 + 0x00 + file bytes) over the files
+        matching ``patterns`` minus ``exclude`` (fnmatch on the POSIX
+        relative path), sorted by relative-path UTF-8 bytes."""
+        import fnmatch as _fnmatch
+        import hashlib as _hashlib
+        items = []
+        for p in Path(root).rglob("*"):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(root).as_posix()
+            if patterns and not any(_fnmatch.fnmatch(rel, pat)
+                                    for pat in patterns):
+                continue
+            if any(_fnmatch.fnmatch(rel, pat) for pat in exclude):
+                continue
+            items.append((rel, p))
+        h = _hashlib.sha256()
+        for rel, p in sorted(items, key=lambda rp: rp[0].encode("utf-8")):
+            h.update(rel.encode("utf-8"))
+            h.update(b"\x00")
+            h.update(p.read_bytes())
+        return h.hexdigest()
+
+    @staticmethod
+    def _path_order_digest(root):
+        """The OLD buggy order (PurePath segment sort), kept only as a
+        discriminator — the tool must never agree with it on a
+        colliding layout."""
+        import hashlib as _hashlib
+        h = _hashlib.sha256()
+        for p in sorted(Path(root).rglob("*")):
+            if p.is_file():
+                h.update(str(p.relative_to(root)).encode("utf-8"))
+                h.update(b"\x00")
+                h.update(p.read_bytes())
+        return h.hexdigest()
+
+    def test_tree_digest_worlds_collision_is_byte_order(self):
+        tree = self.root / "collision"
+        (tree / "worlds" / "w0" / "snapshot").mkdir(parents=True)
+        (tree / "worlds.json").write_bytes(b'{"worlds": true}\n')
+        (tree / "worlds" / "w0" / "snapshot" / "prices.csv"
+         ).write_bytes(b"date,ticker,close\n")
+        self.assertEqual(runner.tree_digest(tree),
+                         self._reference_digest(tree))
+        # discriminator: the two orders disagree on exactly this layout
+        self.assertNotEqual(runner.tree_digest(tree),
+                            self._path_order_digest(tree))
+        # swapping the payload between the colliding siblings moves the
+        # digest exactly as a third party's byte-order recomputation says
+        (tree / "worlds.json").write_bytes(b"date,ticker,close\n")
+        (tree / "worlds" / "w0" / "snapshot" / "prices.csv"
+         ).write_bytes(b'{"worlds": true}\n')
+        self.assertEqual(runner.tree_digest(tree),
+                         self._reference_digest(tree))
+
+    def test_tree_digest_include_exclude_enumerate_coverage(self):
+        tree = self.root / "scoped"
+        (tree / "evidence").mkdir(parents=True)
+        (tree / "purity_report.json").write_bytes(b"final\n")
+        (tree / "metrics.json").write_bytes(b"{}\n")
+        (tree / "evidence" / "a.bin").write_bytes(b"A")
+        (tree / "evidence" / "b.bin").write_bytes(b"B")
+        # empty include = every file (backward-compatible default)
+        self.assertEqual(runner.tree_digest(tree),
+                         runner.tree_digest(tree, include=()))
+        # an explicit include list scopes the enumeration by declaration
+        only_evidence = runner.tree_digest(tree, include=("evidence/**",))
+        self.assertEqual(only_evidence,
+                         self._reference_digest(tree, ("evidence/**",)))
+        self.assertNotEqual(only_evidence, runner.tree_digest(tree))
+        # exclude drops matches from the enumerated set
+        no_b = runner.tree_digest(tree, include=("evidence/**",),
+                                  exclude=("evidence/b.bin",))
+        self.assertNotEqual(no_b, only_evidence)
+        self.assertEqual(no_b, self._reference_digest(
+            tree, ("evidence/**",), exclude=("evidence/b.bin",)))
+        # sanity counters travel with the digest (coverage drift is
+        # detectable without recomputing anything)
+        stats = runner.tree_digest_stats(tree, include=("evidence/**",))
+        self.assertEqual(stats.n_files, 2)
+        self.assertEqual(stats.total_bytes, 2)
+        self.assertEqual(stats.digest, only_evidence)
+
     def test_load_transcript_preserves_sequence_order(self):
         log = self.root / "manual.jsonl"
         rows = [{"seq": 1, "model": "scripted", "prompt_sha256": "a" * 64,

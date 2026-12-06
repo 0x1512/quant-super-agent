@@ -77,8 +77,9 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -161,16 +162,77 @@ def _append_status(work: Path, row: dict[str, Any]) -> None:
     _append_jsonl(work / "phase_status.jsonl", row)
 
 
-def tree_digest(root: Path) -> str:
-    """sha256 over the sorted (relative path, bytes) of every file under
-    ``root`` — the byte-identity fingerprint of a work tree."""
+class TreeDigest(NamedTuple):
+    """Digest plus the sanity counters a third party checks BEFORE
+    attempting any recomputation (n_files / total_bytes catch coverage
+    drift without hashing anything)."""
+
+    digest: str
+    n_files: int
+    total_bytes: int
+
+
+def _match_any(rel: str, patterns: Sequence[str]) -> bool:
+    return any(fnmatch(rel, pat) for pat in patterns)
+
+
+def tree_digest_stats(root: Path, *, include: Sequence[str] = (),
+                      exclude: Sequence[str] = ()) -> TreeDigest:
+    """The one digest implementation behind :func:`tree_digest` —
+    returns the hex digest together with n_files / total_bytes."""
+    files: list[tuple[str, Path]] = []
+    for p in Path(root).rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root).as_posix()
+        if include and not _match_any(rel, include):
+            continue
+        if exclude and _match_any(rel, exclude):
+            continue
+        files.append((rel, p))
+    # Sort by the UTF-8 BYTES of the relative POSIX path — plain string
+    # byte order, never PurePath segment order (see tree_digest).
+    files.sort(key=lambda rp: rp[0].encode("utf-8"))
     digest = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            digest.update(str(p.relative_to(root)).encode("utf-8"))
-            digest.update(b"\x00")
-            digest.update(p.read_bytes())
-    return digest.hexdigest()
+    total = 0
+    for rel, p in files:
+        data = p.read_bytes()
+        total += len(data)
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(data)
+    return TreeDigest(digest.hexdigest(), len(files), total)
+
+
+def tree_digest(root: Path, *, include: Sequence[str] = (),
+                exclude: Sequence[str] = ()) -> str:
+    """sha256 over the sorted (relative path, bytes) of the files under
+    ``root`` — the byte-identity fingerprint of a work tree or of an
+    explicitly enumerated subset of one.
+
+    Normative caliber (this docstring is the spec; keep it in lockstep
+    with ``tree_digest_stats``):
+
+    * ENUMERATION — every FILE under ``root`` (``rglob("*")``). With
+      ``include`` patterns, a file participates iff its POSIX relative
+      path matches any pattern (``fnmatch`` semantics); ``exclude``
+      patterns then drop matches. Whatever a caller leaves out is
+      excluded BY DECLARATION at the call site — this function never
+      implies an exclusion, and a caller whose digest will be sealed
+      must state its coverage (a manifest that will itself contain the
+      digest is the canonical self-reference exclusion).
+    * ORDER — files are sorted by the UTF-8 bytes of the relative POSIX
+      path: plain string byte order, NOT PurePath segment order. The
+      difference is load-bearing: segment order compares ``"worlds" <
+      "worlds.json"`` so an entire ``worlds/`` directory sorts BEFORE a
+      ``worlds.json`` sibling, while byte order puts ``"worlds.json"``
+      first (``"." = 0x2E < "/" = 0x2F``). Only byte order matches this
+      docstring and is reproducible by a third party in any language.
+    * DIGEST — ``sha256`` over the concatenation
+      ``rel_path.encode("utf-8") + b"\\x00" + file_bytes`` in that
+      order, one such block per file.
+    """
+    return tree_digest_stats(root, include=include, exclude=exclude).digest
 
 
 def require_env() -> dict[str, str]:

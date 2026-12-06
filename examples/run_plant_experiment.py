@@ -20,11 +20,22 @@ honest-failure, capacity.
        audit) into ``rehearsal/``.
   pw2  blind mining (LIVE): world-rotated trials under one RateGovernor.
        Requires ``QSA_LLM_BASE_URL`` / ``QSA_LLM_MODEL`` (key optional,
-       env-only). Never executed by CI.
+       env-only). Never executed by CI. Appends a transport-health row
+       per trial boundary to a ledger that lives OUTSIDE the work tree
+       (``<work>.transport_health.jsonl``); its sha256 is sealed into
+       the manifest as one dedicated entry instead of joining any
+       digest coverage.
   pw3  audit + seal (offline): hash-chain recompute, layered purity audit,
        call-1 cross-arm assertion, replay spot-checks, metrics aggregation
        (Wilson intervals), ``metrics.json`` / ``purity_report.json`` /
-       ``manifest.json``; exit code reflects violations.
+       ``manifest.json``; exit code reflects violations. The manifest
+       carries TWO declared-caliber digests: ``tree_digest`` over an
+       explicitly enumerated evidence subset (patterns published in
+       ``tree_digest_caliber``, sorted by relative-path UTF-8 byte
+       order), and ``sealed_outputs_digest`` over the FINAL
+       purity/metrics bytes (computed after their final rewrite;
+       ``manifest.json`` is written last and is never a digest input —
+       self-reference, declared).
 
 Discipline red lines (all enforced here):
 
@@ -72,9 +83,10 @@ for _p in (str(_HERE), str(_ROOT)):
         sys.path.insert(0, _p)
 
 from run_llmloop_live import (  # noqa: E402
-    GovernedFlashLLM, ReplayScriptedLLM, _append_jsonl, _assert_fresh,
-    _unit_metrics, _write_json, check_unit_isolation, load_transcript,
-    require_env, scan_artifacts_for_secret, tree_digest)
+    GovernedFlashLLM, ReplayScriptedLLM, TreeDigest, _append_jsonl,
+    _assert_fresh, _unit_metrics, _write_json, check_unit_isolation,
+    load_transcript, require_env, scan_artifacts_for_secret,
+    tree_digest_stats)
 from qsa import engine  # noqa: E402
 from qsa.ablation import policy_queue as scripted_policy_queue  # noqa: E402
 from qsa.deflation import bonferroni_tstat_floor  # noqa: E402
@@ -167,6 +179,114 @@ CAP_ALLOWED_PROVENANCE = {"calibration", "calibration-capped", "default"}
 CALIBRATION_PATH = _ROOT / "work" / "llmloop_live" / "calibration.json"
 
 DEFAULT_WORK = _ROOT / "work" / "plant_experiment"
+
+# ------------------------------------------------- digest caliber (v1)
+#: The explicitly enumerated evidence coverage of ``tree_digest`` —
+#: patterns fnmatch'd against POSIX paths RELATIVE to the experiment
+#: tree. This enumeration replaces the old implicit whole-tree sweep:
+#: whatever a pattern does not match is out of coverage BY DECLARATION.
+#: Bump EVIDENCE_DIGEST_CALIBER_ID (v1 -> v2 …) together with any
+#: change here — a silent coverage change would strand old consumers.
+EVIDENCE_DIGEST_PATTERNS: tuple[str, ...] = (
+    "pc.json",            # pw0 positive-control record
+    "preflight.json",     # pw1 purity-preflight record
+    "worlds.json",        # pw0 sealed world table handed to pw2
+    "trial_status.jsonl", # pw2 per-trial status ledger
+    "pw2_summary.json",   # pw2 trial summary
+    "worlds/**",          # data plane (snapshots; plant params live here)
+    "w0/**", "w1/**", "w2/**", "w3/**",   # blind evidence: registries + units
+    "rehearsal/**",       # pw1 rehearsal tree, incl. its own sealed outputs
+)
+#: pw3's OWN outputs — excluded from the pre-seal evidence digest BY
+#: ENUMERATION (no pattern above matches them) and sealed separately as
+#: ``sealed_outputs_digest`` AFTER their final bytes exist.
+#: ``manifest.json`` is additionally a self-reference and can never be
+#: an input to its own digest; both facts are declared in the caliber
+#: block, never left implicit.
+SEALED_OUTPUT_PATTERNS: tuple[str, ...] = (
+    "purity_report.json", "metrics.json")
+EVIDENCE_DIGEST_CALIBER_ID = "exp-plant-01-evidence-digest-v1"
+
+
+def evidence_tree_digest(tree: Path) -> TreeDigest:
+    """Digest the enumerated evidence subset of an experiment tree.
+
+    Sorted by relative-path UTF-8 byte order (never PurePath segment
+    order — segment order would sort a ``worlds.json`` file AFTER the
+    whole ``worlds/`` directory, which is exactly the worlds.json vs
+    worlds/ collision the caliber pins down).
+    """
+    return tree_digest_stats(Path(tree), include=EVIDENCE_DIGEST_PATTERNS)
+
+
+def sealed_outputs_digest(tree: Path) -> TreeDigest:
+    """Digest the FINAL pw3 outputs (purity_report.json + metrics.json).
+
+    Write order is explicit: the caller rewrites purity_report.json
+    once with the sealed verdict, metrics.json is already final, and
+    manifest.json is written LAST — so this digest always covers final
+    bytes and the manifest can never include itself.
+    """
+    return tree_digest_stats(Path(tree), include=SEALED_OUTPUT_PATTERNS)
+
+
+def digest_caliber() -> dict[str, Any]:
+    """The self-describing caliber block sealed into the manifest."""
+    return {
+        "caliber_id": EVIDENCE_DIGEST_CALIBER_ID,
+        "algorithm": "sha256 over (relative POSIX path UTF-8 bytes + "
+                     "0x00 + file bytes), files sorted by relative-path "
+                     "UTF-8 byte order — never PurePath segment order",
+        "include_patterns": list(EVIDENCE_DIGEST_PATTERNS),
+        "excluded_by_enumeration": ["manifest.json", "purity_report.json",
+                                    "metrics.json"],
+        "exclusion_declaration": "manifest.json is the seal itself "
+                                 "(self-reference, never a digest input); "
+                                 "purity_report.json and metrics.json AT "
+                                 "THE TREE TOP are pw3 outputs sealed "
+                                 "separately as sealed_outputs_digest after "
+                                 "their final bytes exist; no include "
+                                 "pattern matches them",
+        "coverage_declaration": "the pw1 rehearsal subtree (rehearsal/**) "
+                                "is IN coverage including its own "
+                                "pw1-time sealed outputs (rehearsal/"
+                                "manifest.json, rehearsal/purity_report.json,"
+                                " rehearsal/metrics.json)",
+        "sealed_outputs_patterns": list(SEALED_OUTPUT_PATTERNS),
+        "sanity_counters": "tree_digest_n_files / tree_digest_total_bytes "
+                           "and sealed_outputs_n_files / "
+                           "sealed_outputs_total_bytes let a third party "
+                           "detect coverage drift without recomputing",
+    }
+
+
+def transport_health_path(work: Path) -> Path:
+    """The transport-health ledger lives OUTSIDE the experiment tree BY
+    DECLARATION: a ledger inside the tree would silently join every
+    digest-coverage decision. Sibling file, name-suffixed so parallel
+    experiment trees never collide."""
+    work = Path(work)
+    return work.parent / (work.name + ".transport_health.jsonl")
+
+
+def _append_transport_health(work: Path, row: dict[str, Any]) -> None:
+    """Append one transport-health row (canonical JSON, timestamped)."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    _append_jsonl(transport_health_path(work), {"ts": stamp, **row})
+
+
+def transport_health_seal(work: Path) -> dict[str, Any] | None:
+    """The manifest's single dedicated transport-health entry: path,
+    row count, and the ledger's sha256 (None — recorded as null — when
+    the phase mix never wrote one, e.g. an offline rehearsal)."""
+    path = transport_health_path(work)
+    if not path.exists():
+        return None
+    rows = sum(1 for line in
+               path.read_text(encoding="utf-8").splitlines() if line.strip())
+    return {"path": path.name, "outside_tree": True, "rows": rows,
+            "sha256": sha256_file(path)}
+
 
 # ------------------------------------------------- harness-authored faces
 #: Frozen harness-authored scaffold faces (assembled by qsa.mining /
@@ -709,6 +829,15 @@ def _run_trials(base: Path, tree: Path, *, mode: str, k: int, budget: int,
     unit_errors: list[dict[str, str]] = []
     aborted_at: dict[str, Any] | None = None
     t0 = time.monotonic()
+    if mode == "live":
+        # transport-health ledger (outside the tree by declaration): one
+        # row per trial boundary + start/end, each carrying the
+        # governor's counter snapshot at that moment. Bookkeeping only —
+        # never a gate, never a reason to drop or exempt a data point.
+        _append_transport_health(tree, {
+            "phase": "pw2", "event": "start", "mode": mode, "k": k,
+            "budget": budget, "model": env.get("QSA_LLM_MODEL", ""),
+            "governor": governor.stats() if governor else None})
 
     for rnd in range(first_trial, k + 1):
         for w in WORLD_IDS:
@@ -743,6 +872,11 @@ def _run_trials(base: Path, tree: Path, *, mode: str, k: int, budget: int,
                 _append_jsonl(tree / "trial_status.jsonl",
                               {"world": w, "trial": rnd, "status": "error",
                                "error": f"{type(exc).__name__}: {exc}"})
+                if mode == "live":
+                    _append_transport_health(tree, {
+                        "phase": "pw2", "event": "trial_error",
+                        "world": w, "trial": rnd,
+                        "governor": governor.stats() if governor else None})
                 aborted_at = {"world": w, "trial": rnd, "reason": "unit error"}
                 break
             row = _trial_row(tree, w, rnd, res, llm, run_log,
@@ -751,6 +885,11 @@ def _run_trials(base: Path, tree: Path, *, mode: str, k: int, budget: int,
             _append_jsonl(tree / "trial_status.jsonl",
                           {"world": w, "trial": rnd, "status": "done",
                            "admitted": row["admitted"]})
+            if mode == "live":
+                _append_transport_health(tree, {
+                    "phase": "pw2", "event": "trial_done",
+                    "world": w, "trial": rnd, "admitted": row["admitted"],
+                    "governor": governor.stats() if governor else None})
             if governor is not None and governor.aborted:
                 aborted_at = {"world": w, "trial": rnd,
                               "reason": "governor graceful abort"}
@@ -847,6 +986,11 @@ def phase_pw2(work: Path, k: int) -> int:
     summary = _run_trials(work, work, mode="live", k=k, budget=BUDGET)
     summary["env_model"] = env.get("QSA_LLM_MODEL", "")
     _write_json(work / "pw2_summary.json", summary, indent=2)
+    _append_transport_health(work, {
+        "phase": "pw2", "event": "end", "k": k,
+        "completed": summary["completed"], "complete": summary["complete"],
+        "aborted_at": summary["aborted_at"],
+        "governor": summary.get("governor")})
     print(f"[pw2] trials done={sum(summary['completed'].values())} "
           f"complete={summary['complete']} "
           f"aborted_at={summary['aborted_at']}")
@@ -1262,22 +1406,39 @@ def _env_key() -> str:
     return os.environ.get("QSA_LLM_API_KEY", "").strip()
 
 
-def _seal_manifest(base: Path, summary: dict[str, Any],
-                   purity: dict[str, Any], metrics: dict[str, Any],
-                   replays: list[dict[str, Any]], m1: list[dict[str, Any]],
-                   expect_caps: bool) -> tuple[dict[str, Any], list[str]]:
+def _caps_seal_violations(summary: dict[str, Any],
+                          expect_caps: bool) -> list[str]:
+    """Cap-seal re-assertion against the summary the trials ran under."""
     caps = summary.get("caps")
-    caps_violations: list[str] = []
+    violations: list[str] = []
     if expect_caps:
         if not caps:
-            caps_violations.append("sealed manifest lacks the caps block")
+            violations.append("sealed manifest lacks the caps block")
         else:
             try:
                 _assert_caps(caps["qpm_cap"], caps["max_in_flight"],
                              caps["provenance"])
             except SystemExit as exc:
-                caps_violations.append(str(exc))
-    key_hits = scan_artifacts_for_secret(base, _env_key())
+                violations.append(str(exc))
+    return violations
+
+
+def _seal_manifest(base: Path, summary: dict[str, Any],
+                   purity: dict[str, Any], metrics: dict[str, Any],
+                   replays: list[dict[str, Any]], m1: list[dict[str, Any]],
+                   *, caps_violations: list[str], key_hits: list[str],
+                   evidence: TreeDigest,
+                   sealed_outputs: TreeDigest) -> dict[str, Any]:
+    """Build the sealed manifest. Digest discipline (all DECLARED, none
+    implicit): ``tree_digest`` covers the enumerated evidence subset
+    with a published caliber id; ``sealed_outputs_digest`` covers the
+    FINAL purity_report.json + metrics.json bytes — the caller has
+    already written both before this manifest is built, and the
+    manifest itself is written LAST, so a self-referential digest input
+    is structurally impossible, not merely avoided. ``purity_verdict``
+    here is the FINAL verdict (audit + caps + key scan), matching the
+    sealed purity_report.json byte for byte."""
+    caps = summary.get("caps")
     manifest = {
         "experiment": "exp-plant-01",
         "sealed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1294,7 +1455,14 @@ def _seal_manifest(base: Path, summary: dict[str, Any],
         "worlds": {w: {**PRE_REGISTERED_WORLDS[w], "family": world_family(w),
                        "window": WINDOW} for w in WORLD_IDS},
         "order_template_sha256": ORDER_TEMPLATE_SHA256,
-        "tree_digest": tree_digest(base),
+        "tree_digest": evidence.digest,
+        "tree_digest_caliber": digest_caliber(),
+        "tree_digest_n_files": evidence.n_files,
+        "tree_digest_total_bytes": evidence.total_bytes,
+        "sealed_outputs_digest": sealed_outputs.digest,
+        "sealed_outputs_n_files": sealed_outputs.n_files,
+        "sealed_outputs_total_bytes": sealed_outputs.total_bytes,
+        "transport_health": transport_health_seal(base),
         "trials": summary["rows"],
         "governor": summary.get("governor"),
         "aborted_at": summary.get("aborted_at"),
@@ -1310,9 +1478,22 @@ def _seal_manifest(base: Path, summary: dict[str, Any],
             "on the planted arm",
             "this run makes no alpha claim and promotes no evidence; "
             "deflation/gauntlet debt unchanged",
+            "digest caliber is declared, not implied: tree_digest covers "
+            "ONLY the enumerated evidence subset (see tree_digest_caliber, "
+            "sorted by relative-path UTF-8 byte order); manifest.json is "
+            "excluded by self-reference and purity_report.json/metrics.json "
+            "are covered by sealed_outputs_digest over their final bytes, "
+            "which exist before this manifest is written (write order: "
+            "purity -> metrics -> manifest last); transport_health lives "
+            "outside the tree and enters no digest — only its sha256 above",
+            "purity_verdict is the FINAL verdict including the cap seal "
+            "and key scan; runs sealed before exp-plant-01-evidence-"
+            "digest-v1 recorded a pre-final value and a whole-tree sweep "
+            "under PurePath segment order (recompute those via offline "
+            "pw3 re-derivation, not this caliber)",
         ],
     }
-    return manifest, caps_violations
+    return manifest
 
 
 def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
@@ -1401,12 +1582,9 @@ def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
                   or sum(u["n_transport_errors"] for u in units)
                   == governor.get("transport_errors")),
     }
-    _write_json(out / "purity_report.json", purity, indent=2)
 
     m1 = [_m1_identity_check(tree, world_base, row)
           for row in summary["rows"]]
-    metrics = _aggregate_metrics(tree, world_base, summary, purity, planned_k)
-    _write_json(out / "metrics.json", metrics, indent=2)
 
     replays: list[dict[str, Any]] = []
     for w in WORLD_IDS:
@@ -1419,16 +1597,33 @@ def _audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
         if not rp["ok"]:
             violations.append(f"replay {rp['world']}: evidence invalid")
 
-    manifest, caps_violations = _seal_manifest(
-        tree, summary, purity, metrics, replays, m1, expect_caps)
-    _write_json(out / "manifest.json", manifest, indent=2)
-
+    # Sealed-write order is an explicit decision, not an accident
+    # (audit 1.6-3): every input of the final verdict — unit audit,
+    # replays, cap seal, key scan — is known BEFORE any seal output is
+    # written. purity_report.json is written ONCE with the sealed
+    # verdict, metrics.json is aggregated against that same final
+    # purity, and manifest.json — carrying both digests — is written
+    # LAST. The old two-stage v1/final purity rewrite (which made a
+    # digest bite provisional bytes) no longer exists.
+    caps_violations = _caps_seal_violations(summary, expect_caps)
+    key_hits = scan_artifacts_for_secret(tree, _env_key())
     final = list(violations) + caps_violations
-    if manifest["key_scan"]["hits"]:
-        final.append(f"key scan hits: {manifest['key_scan']['hits'][:3]}")
+    if key_hits:
+        final.append(f"key scan hits: {key_hits[:3]}")
     purity["verdict"] = "clean" if not final else "violation"
     purity["violations"] = final
+
+    metrics = _aggregate_metrics(tree, world_base, summary, purity, planned_k)
+    _write_json(out / "metrics.json", metrics, indent=2)
     _write_json(out / "purity_report.json", purity, indent=2)
+
+    evidence = evidence_tree_digest(tree)
+    sealed_outputs = sealed_outputs_digest(tree)
+    manifest = _seal_manifest(
+        tree, summary, purity, metrics, replays, m1,
+        caps_violations=caps_violations, key_hits=key_hits,
+        evidence=evidence, sealed_outputs=sealed_outputs)
+    _write_json(out / "manifest.json", manifest, indent=2)   # LAST write
     return {"purity": purity, "metrics": metrics, "manifest": manifest,
             "replays": replays}
 
