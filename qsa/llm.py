@@ -15,7 +15,15 @@ Three implementations (plus one wrapper), zero third-party dependencies:
 
 Every call is appended to a run log (JSONL: prompt, response, model, sha) —
 the run-level counterpart of evidence cards, so an agent run can be
-audited, not just trusted.
+audited, not just trusted. A call that fails on the TRANSPORT face (no
+answer at all — timeout, connection refused, queue exhaustion) is
+accountable too: it lands as a **tombstone** row (``response=None``,
+``response_sha256=None``, ``transport_error`` carrying the verbatim
+error text) so the run log mirrors the attempt sequence 1:1 and a
+replay can re-align with the recording. A FORMAT failure (an answer
+arrived but carries no parseable object) is not a transport hole and
+never tombstones — the "one row per answered call" contract is
+unchanged for it.
 """
 from __future__ import annotations
 
@@ -41,21 +49,50 @@ class BaseLLM:
         self._seq = 0
 
     def complete(self, system: str, user: str) -> str:
-        response = self._complete(system, user)
+        try:
+            response = self._complete(system, user)
+        except LLMError as exc:
+            # Tombstone: a transport-failed call is accountable too —
+            # the run log must mirror the attempt sequence 1:1 or a
+            # replay cannot re-align with the recording (design §2.4).
+            # Token fields stay None, NEVER invented (UsageLedger
+            # discipline): an errored call produces no usage row.
+            self._log(system, user, None, transport_error=str(exc))
+            raise
         self._log(system, user, response)
         return response
 
     def _complete(self, system: str, user: str) -> str:  # pragma: no cover
         raise NotImplementedError
 
-    def _log(self, system: str, user: str, response: str) -> None:
+    def _log(self, system: str, user: str, response: str | None,
+             *, transport_error: str | None = None,
+             transport_layer: str | None = None,
+             transport_model: str | None = None) -> None:
         if not self.run_log:
             return
         self._seq += 1
         entry = {"seq": self._seq, "model": self.name,
                  "prompt_sha256": sha256_bytes((system + "\x00" + user).encode()),
-                 "response_sha256": sha256_bytes(response.encode()),
+                 "response_sha256": (sha256_bytes(response.encode())
+                                     if response is not None else None),
                  "system": system, "user": user, "response": response}
+        # Tier visibility (audit 2.3c): the layer/model stamp and the
+        # transport_error field exist ONLY on tombstone rows — success
+        # rows keep the exact old key set, so canonical_json (sort_keys)
+        # keeps them byte-identical to pre-tombstone logs. On a wrapper's
+        # tombstone the stamp names the engine that raised
+        # (``transport_layer``/``transport_model``); on a plain engine's
+        # own tombstone it falls back to the engine's layer/model attrs.
+        layer = transport_layer or getattr(self, "layer", None)
+        if transport_error is not None and layer is not None:
+            entry["layer"] = layer
+        if transport_error is not None:
+            model = transport_model or getattr(self, "model", None)
+            if model is not None:
+                entry["model"] = model
+        if transport_error is not None:
+            entry["transport_error"] = transport_error
         with self.run_log.open("a", encoding="utf-8") as fh:
             fh.write(canonical_json(entry).decode("utf-8") + "\n")
 
@@ -223,6 +260,11 @@ class EscalatingLLM(BaseLLM):
         self.model = getattr(fast, "model", getattr(fast, "name", "fast"))
         self.max_fast_format_failures = int(max_fast_format_failures)
         self.escalations = 0
+        # Which tier the in-flight transport error came from: the FAST
+        # loop until STRONG is actually entered (set just before its
+        # engine call, reset per call). Read ONLY by the transport-face
+        # tombstone in ``complete`` to name the failing tier.
+        self._strong_was_last = False
 
     @staticmethod
     def _format_ok(text: str) -> bool:
@@ -246,14 +288,36 @@ class EscalatingLLM(BaseLLM):
 
     def complete(self, system: str, user: str) -> str:
         text = ""
-        for _ in range(self.max_fast_format_failures):
-            text = self.fast.complete(system, user)
-            if self._format_ok(text):
-                self.last_usage = self._usage_of(self.fast, escalated=False)
-                self._log(system, user, text)
-                return text
-        # Two consecutive FAST format failures → STRONG, exactly once.
-        text = self.strong.complete(system, user)
+        self._strong_was_last = False
+        try:
+            # The try scope is EXACTLY the transport face (audit 2.4-1):
+            # these two engine calls are the only statements that can
+            # raise a transport LLMError. The STRONG *format*-failure
+            # raise below stays OUTSIDE this block — a format failure
+            # has an answer and is not a transport hole; tombstoning it
+            # would both mislabel the row and change the old behavior.
+            for _ in range(self.max_fast_format_failures):
+                text = self.fast.complete(system, user)
+                if self._format_ok(text):
+                    self.last_usage = self._usage_of(self.fast, escalated=False)
+                    self._log(system, user, text)
+                    return text
+            # Two consecutive FAST format failures → STRONG, exactly once.
+            self._strong_was_last = True
+            text = self.strong.complete(system, user)
+        except LLMError as exc:
+            # Transport face (NOT a format failure): exactly one
+            # tombstone on the wrapper's log — the tier engines stay
+            # log-less (provider contract), so this row is the only
+            # account of the failed attempt — then propagate unchanged.
+            # The tier that raised is named explicitly (audit 2.3c).
+            tier = self.strong if self._strong_was_last else self.fast
+            self.last_usage = None       # errored call: no usage row
+            self._log(system, user, None, transport_error=str(exc),
+                      transport_layer=getattr(tier, "layer", None),
+                      transport_model=getattr(tier, "model",
+                                              getattr(tier, "name", None)))
+            raise
         self.escalations += 1
         if not self._format_ok(text):
             self.last_usage = None       # errored call: nothing to audit

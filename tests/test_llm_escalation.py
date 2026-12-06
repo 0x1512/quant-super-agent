@@ -159,5 +159,118 @@ class TestEscalationLedger(EscalationCase):
         self.assertEqual(row["layer"], "fast")
 
 
+class TestTransportTombstone(EscalationCase):
+    """Tombstone bookkeeping (EXP-PLANT-01 replay-blind-spot fix, diff
+    D1/D2 + the audit's six conditions): a TRANSPORT-failed call lands
+    exactly one tombstone row on the wrapper's run log, with the
+    verbatim error text and the tier that raised; FORMAT failures never
+    tombstone (the old one-row-per-answered-call contract, unchanged).
+    """
+
+    def log_rows(self, wrapper) -> list[dict]:
+        rows = [json.loads(line) for line in
+                wrapper.run_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+        return rows
+
+    def test_fast_transport_failure_lands_exactly_one_tombstone(self):
+        f = _Tier("fast", [])            # queue exhausted = transport face
+        s = _Tier("strong", [GOOD])
+        w = EscalatingLLM(f, s, run_log=self.work / "run_log.jsonl")
+        with self.assertRaises(LLMError) as ctx:
+            w.complete("sys", "user")
+        rows = self.log_rows(w)
+        self.assertEqual(len(rows), 1)               # EXACTLY one row
+        tomb = rows[0]
+        self.assertEqual(tomb["response"], None)
+        self.assertEqual(tomb["response_sha256"], None)
+        self.assertEqual(tomb["transport_error"], str(ctx.exception))
+        # tier visibility (audit 2.3c): the row names the engine that raised
+        self.assertEqual(tomb["layer"], "fast")
+        self.assertEqual(tomb["model"], "fake-fast")
+        self.assertIsNone(w.last_usage)              # no usage for errors
+
+    def test_strong_transport_failure_names_the_strong_tier(self):
+        f = _Tier("fast", [BAD, BAD])    # two format failures → escalate
+        s = _Tier("strong", [])          # STRONG dies on transport
+        w = EscalatingLLM(f, s, run_log=self.work / "run_log.jsonl")
+        with self.assertRaises(LLMError) as ctx:
+            w.complete("sys", "user")
+        rows = self.log_rows(w)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["transport_error"], str(ctx.exception))
+        self.assertEqual(rows[0]["layer"], "strong")
+        self.assertEqual(rows[0]["model"], "fake-strong")
+        self.assertEqual((f.calls, s.calls), (2, 1))
+
+    def test_strong_format_failure_never_tombstones(self):
+        # audit 2.4-1 regression lock: the STRONG *format*-failure raise
+        # sits OUTSIDE the transport try — an answer arrived, so the old
+        # behavior (no row at all) must survive unchanged.
+        f = _Tier("fast", [BAD, BAD])
+        s = _Tier("strong", [BAD, GOOD])
+        log = self.work / "run_log.jsonl"
+        w = EscalatingLLM(f, s, run_log=log)
+        with self.assertRaises(LLMError) as ctx:
+            w.complete("sys", "user")
+        self.assertIn("failed format", str(ctx.exception))
+        self.assertFalse(log.exists())               # zero rows, old face
+        self.assertIsNone(w.last_usage)
+        self.assertEqual(s.calls, 1)                 # consulted once
+
+    def test_fast_format_failures_never_tombstone(self):
+        # retry-able format failures keep the one-row-per-answered-call
+        # contract: the eventual FAST answer is the single row.
+        f = _Tier("fast", [BAD, BAD, GOOD])
+        w = EscalatingLLM(f, _Tier("strong", [GOOD]),
+                          run_log=self.work / "run_log.jsonl")
+        self.assertEqual(w.complete("sys", "user"), GOOD)
+        rows = self.log_rows(w)
+        self.assertEqual(len(rows), 1)
+        self.assertIsNone(rows[0].get("transport_error"))
+        self.assertEqual(rows[0]["response"], GOOD)
+
+    def test_success_rows_stay_byte_compatible(self):
+        # the wrapper's success row keeps the OLD key set exactly (the
+        # layer stamp is a tombstone-row-only face; canonical_json sorts
+        # keys, so the key set IS the byte-identity contract). The
+        # engines here are log-less tier doubles, so ``layer`` on a
+        # success row would mean the row was mislabeled.
+        f = _Tier("fast", [GOOD])
+        w = EscalatingLLM(f, _Tier("strong", [GOOD]),
+                          run_log=self.work / "run_log.jsonl")
+        w.complete("sys", "user")
+        row = self.log_rows(w)[0]
+        self.assertEqual(sorted(row.keys()),
+                         ["model", "prompt_sha256", "response",
+                          "response_sha256", "seq", "system", "user"])
+        self.assertEqual(row["model"], "escalating")
+
+    def test_engine_level_tombstone_carries_engine_layer(self):
+        # a plain engine with a run_log tombstones on its own log with
+        # its own layer/model (the provider keeps tier engines log-less;
+        # this is the fallback face for direct engine use)
+        class _Boom(BaseLLM):
+            name = "boom"
+            layer = "fast"
+            model = "boom-model"
+
+            def _complete(self, system: str, user: str) -> str:
+                raise LLMError("transport failure (TimeoutError: x)")
+
+        engine = _Boom(run_log=self.work / "run_log.jsonl")
+        with self.assertRaises(LLMError):
+            engine.complete("sys", "user")
+        (row,) = [json.loads(line) for line in
+                  engine.run_log.read_text(encoding="utf-8").splitlines()
+                  if line.strip()]
+        self.assertEqual(row["response"], None)
+        self.assertEqual(row["response_sha256"], None)
+        self.assertEqual(row["transport_error"],
+                         "transport failure (TimeoutError: x)")
+        self.assertEqual(row["layer"], "fast")
+        self.assertEqual(row["model"], "boom-model")
+
+
 if __name__ == "__main__":
     unittest.main()
