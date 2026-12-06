@@ -1,0 +1,665 @@
+"""EXP-SVC-AB-01 runner pure-helper tests (offline, no subprocess).
+
+Covers the byte-discipline surfaces the pw1 fixtures exercise, as fast
+unit tests: face-11 serialization (design Appendix B/C), the strategy-id
+mapping (F5), both event replayers, the face-11 prompt-layer splitter,
+the pooled transport z statistic, and the frozen-plan wiring.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_HERE = Path(__file__).resolve().parent
+_ROOT = _HERE.parent
+for _p in (str(_ROOT / "examples"), str(_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import run_svcab_experiment as m  # noqa: E402
+
+
+def _node(seq: int, hyp: str, mech: str, sha: str) -> dict:
+    return {"id": f"E-{seq:04d}", "seq": seq, "type": "taboo",
+            "hyp_id": hyp, "mechanism": mech, "verdict": "fail",
+            "src_sha256": sha}
+
+
+def _astro_events() -> list[dict]:
+    return [
+        {"seq": 1, "type": "asset_registered", "team": "t",
+         "asset": {"id": "H-1", "type": "hypothesis", "state": "active",
+                   "fields": {"mechanism": "mm"}, "origin":
+                   {"path": "p", "sha256": "ab" * 32}}},
+        {"seq": 2, "type": "asset_registered", "team": "t",
+         "asset": {"id": "E-1", "type": "taboo", "state": "active",
+                   "fields": {"hypothesis": "H-1", "verdict": "fail"},
+                   "origin": {"path": "q", "sha256": "cd" * 32}},
+         "edges": [{"src": "E-1", "dst": "H-1", "type": "contradicts"}]},
+        {"seq": 3, "type": "state_changed", "team": "t", "id": "H-1",
+         "edge": "refute", "from": "active", "to": "refuted", "note": "n"},
+    ]
+
+
+class TestFace11Serialization(unittest.TestCase):
+    def test_node_line_is_key_sorted_canonical(self):
+        line = m.face11_node_line(mechanism="mm", verdict="fail",
+                                  src_sha256="ab" * 32)
+        obj = json.loads(line)
+        self.assertEqual(list(obj), sorted(obj),
+                         "canonical JSON must be key-sorted")
+        self.assertEqual(set(obj), set(m.FACE11_FIELD_ORDER))
+
+    def test_segment_deterministic_and_deduped(self):
+        nodes = [_node(3, "H-0002", "mechanism two", "55" * 32),
+                 _node(1, "H-0001", "mechanism one", "66" * 32),
+                 _node(5, "H-0001", "mechanism one (dup hyp)", "77" * 32)]
+        seg1, dropped1 = m.face11_segment(nodes)
+        seg2, dropped2 = m.face11_segment(list(reversed(nodes)))
+        self.assertEqual(seg1, seg2,
+                         "serialization must be order-independent")
+        self.assertNotIn("mechanism one (dup hyp)", seg1,
+                         "dedup key is (type, hyp_id) after the join")
+        lines = seg1.split("\n")
+        self.assertEqual(lines[0], m.FACE11_TEMPLATE)
+        self.assertEqual(json.loads(lines[1])["hypothesis"],
+                         "mechanism one", "seq ascending inside the face")
+        self.assertEqual(dropped1, [])
+        self.assertEqual(dropped2, [])
+
+    def test_truncation_keeps_newest_under_token_cap(self):
+        big = [_node(i, f"H-{i:04d}", f"mechanism {i} " + "x" * 1500,
+                     f"{i:02d}" * 32) for i in (1, 2, 3)]
+        seg, dropped = m.face11_segment(big)
+        self.assertEqual(dropped, [{"id": "E-0001", "seq": 1},
+                                   {"id": "E-0002", "seq": 2}],
+                         "drop oldest first")
+        self.assertLessEqual(len(seg) / 4.0, m.FACE11_TOKEN_LIMIT)
+        self.assertIn("mechanism 3", seg, "keep-newest")
+
+    def test_empty_graph_is_zero_bytes(self):
+        seg, dropped = m.face11_segment([])
+        self.assertEqual(seg, "")
+        self.assertEqual(dropped, [],
+                         "an empty memory face must not become a signal")
+
+    def test_template_scan_clean_but_poison_and_carried_detected(self):
+        hits = m.plant.scan_text(m.FACE11_TEMPLATE)
+        self.assertEqual(hits["banned_terms"], [])
+        self.assertEqual(hits["strength_literals"], [])
+        poisoned = m.FACE11_TEMPLATE.replace("memory", "momentum memory")
+        self.assertTrue(m.plant.scan_text(poisoned)["banned_terms"])
+        carried = m.face11_node_line(
+            mechanism="cross-sectional momentum proxy", verdict="fail",
+            src_sha256="88" * 32)
+        self.assertTrue(m.plant.scan_text(carried)["banned_terms"],
+                        "recorder positive control: carried = recorded")
+
+
+class TestStrategyIds(unittest.TestCase):
+    def test_mapping_always_wellformed(self):
+        for i in range(256):
+            sid = m.strategy_id_of(f"{i:064x}")
+            self.assertEqual(len(sid), 64)
+            self.assertEqual(sid[0], "f")
+            self.assertTrue(m.re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", sid))
+
+
+class TestAstrolabeReplayer(unittest.TestCase):
+    def test_states_and_foreign_teams(self):
+        graph = m.replay_astrolabe_events(
+            [json.dumps(e) for e in _astro_events()], "t")
+        self.assertEqual(graph["assets"]["H-1"]["state"], "refuted")
+        self.assertEqual(graph["assets"]["E-1"]["state"], "active")
+        self.assertEqual(graph["edges"][0]["dst"], "H-1")
+        empty = m.replay_astrolabe_events(
+            [json.dumps(e) for e in _astro_events()], "other")
+        self.assertEqual(empty["assets"], {},
+                         "foreign keyspaces are invisible")
+
+    def test_refuses_corruption(self):
+        lines = [json.dumps(e) for e in _astro_events()]
+        with self.assertRaises(ValueError):
+            m.replay_astrolabe_events([lines[0], lines[0]], "t")
+        moved = json.loads(lines[2])
+        moved["from"] = "superseded"
+        with self.assertRaises(ValueError):
+            m.replay_astrolabe_events(lines[:2] + [json.dumps(moved)], "t")
+
+    def test_face11_nodes_join_and_join_fail(self):
+        graph = m.replay_astrolabe_events(
+            [json.dumps(e) for e in _astro_events()], "t")
+        nodes, fail = m.face11_nodes(graph)
+        self.assertFalse(fail)
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(nodes[0]["mechanism"], "mm")
+        # join miss: a taboo whose hypothesis asset is missing from the
+        # graph (the replayer tolerates dangling lineage edges; the face
+        # join must fail CLOSED — freeze the face, never launder it)
+        orphan = dict(_astro_events()[1], seq=1)
+        graph2 = m.replay_astrolabe_events([json.dumps(orphan)], "t")
+        _, fail2 = m.face11_nodes(graph2)
+        self.assertTrue(fail2, "join miss = graph damage = fail-closed")
+
+
+class TestStratumReplayer(unittest.TestCase):
+    EVENTS = [
+        {"seq": 1, "type": "register", "team": "t", "strategy_id": "fabc",
+         "payload": {"note": "n"}},
+        {"seq": 2, "type": "activate", "team": "t", "strategy_id": "fabc",
+         "payload": {"evidence": {"uri": "u", "path": "p",
+                                  "sha256": "ab" * 32,
+                                  "check_level": "machine_verified"}}},
+    ]
+
+    def test_register_activate_states(self):
+        snap = m.replay_stratum_events(
+            [json.dumps(e) for e in self.EVENTS], "t")
+        self.assertEqual(snap["strategies"]["fabc"]["state"], "active")
+        reg = m.replay_stratum_events([json.dumps(self.EVENTS[0])], "t")
+        self.assertEqual(reg["strategies"]["fabc"]["state"], "registered")
+
+    def test_refuses_illegal_edges(self):
+        with self.assertRaises(ValueError):
+            m.replay_stratum_events([json.dumps(
+                {"seq": 1, "type": "activate", "team": "t",
+                 "strategy_id": "fabc", "payload": {}})], "t")
+        with self.assertRaises(ValueError):
+            m.replay_stratum_events([json.dumps(
+                {"seq": 1, "type": "new-version", "team": "t",
+                 "strategy_id": "fabc", "payload": {}})], "t")
+
+
+class TestPromptLayerSplitter(unittest.TestCase):
+    def test_clean_and_injected(self):
+        user_a = (m.ORDER_TEMPLATE + "\n\n" + m.plant.FACE_FIRST_ITERATION
+                  + m.plant.FACE_WINDOW_SUFFIX)
+        h, f11, hist, unk = m._split_prompt_layers_svcab(user_a)
+        self.assertFalse(unk)
+        self.assertEqual(f11, "")
+        self.assertEqual(hist, "")
+        # plant audit convention: the window suffix is recognized as
+        # harness (scanned separately as scaffold_window_suffix), then
+        # excluded from the harness face
+        self.assertEqual(h, user_a[:-len(m.plant.FACE_WINDOW_SUFFIX)])
+        seg = (m.FACE11_TEMPLATE + "\n"
+               + m.face11_node_line(mechanism="momentum probe",
+                                    verdict="fail",
+                                    src_sha256="44" * 32))
+        user_b = (m.ORDER_TEMPLATE + "\n" + seg + "\n\n"
+                  + m.plant.FACE_HISTORY_HEADER + "\nprior line"
+                  + m.plant.FACE_WINDOW_SUFFIX)
+        h, f11, hist, unk = m._split_prompt_layers_svcab(user_b)
+        self.assertFalse(unk)
+        self.assertIn(m.FACE11_TEMPLATE, h,
+                      "template sentence is harness-authored")
+        self.assertIn("momentum probe", f11)
+        self.assertNotIn("momentum probe", h,
+                         "node lines are LLM-carried (record-only)")
+        self.assertEqual(hist, "prior line")
+
+
+class TestTransportStatistics(unittest.TestCase):
+    def test_pooled_z_calibrator_anchors(self):
+        z = m.pooled_two_proportion_z(7, 30, 2, 30)
+        self.assertIsNotNone(z)
+        self.assertGreater(z, 1.0)
+        self.assertLess(z, 2.0, "PLANT-01 anchor sits below the band")
+        trig = m.pooled_two_proportion_z(25, 30, 2, 30)
+        self.assertGreater(trig, m.Z_BAND, "constructed trigger fires")
+        self.assertIsNone(m.pooled_two_proportion_z(0, 30, 0, 30),
+                          "no failures both sides = no signal, never a "
+                          "trigger")
+        self.assertIsNone(m.pooled_two_proportion_z(1, 0, 1, 5))
+
+    def test_transport_pairs_flag_confounded_rounds(self):
+        summary = {"rows": [
+            {"round": 1, "arm": "a", "unit_metrics": {
+                "run_log_entries": 10,
+                "run_log_entries_transport_errors": 9}},
+            {"round": 1, "arm": "b", "unit_metrics": {
+                "run_log_entries": 10,
+                "run_log_entries_transport_errors": 1}},
+            {"round": 2, "arm": "a", "unit_metrics": {
+                "run_log_entries": 4,
+                "run_log_entries_transport_errors": 0}},
+            {"round": 2, "arm": "b", "unit_metrics": {
+                "run_log_entries": 4,
+                "run_log_entries_transport_errors": 0}},
+        ]}
+        pairs = m.round_transport_pairs(summary)
+        self.assertIs(pairs[0]["transport_confounded"], True)
+        self.assertIs(pairs[1]["transport_confounded"], False)
+        self.assertIsNone(pairs[1]["pooled_z"])
+
+    def test_congestion_predicate_thresholds(self):
+        self.assertTrue(m.congestion_predicate(
+            [{"ok": False, "latency_s": 1.0},
+             {"ok": False, "latency_s": 1.0}])["congested"])
+        self.assertFalse(m.congestion_predicate(
+            [{"ok": True, "latency_s": 1.0}])["congested"])
+        slow = [{"ok": True, "latency_s": 95.0 + i} for i in range(5)]
+        self.assertTrue(m.congestion_predicate(slow)["p95_over_90s"])
+
+
+class TestDistillSemantics(unittest.TestCase):
+    """Fix A/B (pw2 go-gate audit §④): Stratum carries ONLY admitted
+    settlements (register + activate, §3.2/§8.2#9); fail cards go to
+    Astrolabe only; the §3.1 verify gate runs after every distillation
+    and verify_fail/distill_fail are accounted, never silent."""
+
+    PASS_CARD = {"schema": "experiment_result", "exp_id": "E-0001",
+                 "hyp_id": "H-0001", "verdict": "pass",
+                 "factor_code_sha256": "aa" * 32}
+    FAIL_CARD = {"schema": "experiment_result", "exp_id": "E-0002",
+                 "hyp_id": "H-0002", "verdict": "fail",
+                 "factor_code_sha256": "bb" * 32}
+
+    def _tree_with_cards(self, root: Path) -> Path:
+        cards = root / "b" / "w0" / "t1" / "cards"
+        cards.mkdir(parents=True)
+        (cards / "E-0001.json").write_text(
+            json.dumps(self.PASS_CARD, sort_keys=True) + "\n",
+            encoding="utf-8")
+        (cards / "E-0002.json").write_text(
+            json.dumps(self.FAIL_CARD, sort_keys=True) + "\n",
+            encoding="utf-8")
+        return root
+
+    def test_only_pass_cards_register_and_activate(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree_with_cards(Path(td))
+            calls = {"register": [], "activate": [], "ingest": 0}
+
+            def fake_register(registry, team, sid, note):
+                calls["register"].append(sid)
+                return {"ok": True}
+
+            def fake_activate(registry, team, sid, evidence):
+                self.assertEqual(set(evidence),
+                                 {"uri", "path", "sha256", "check_level"},
+                                 "§5.2-3 four required evidence fields")
+                calls["activate"].append(sid)
+                return {"ok": True}
+
+            def fake_ingest(store, team, glob_):
+                calls["ingest"] += 1
+                self.assertTrue(glob_.endswith("[EH]-*.json"))
+                return {"assets_registered": 3}
+
+            with mock.patch.object(m, "svc_stratum_register",
+                                   fake_register), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   fake_activate), \
+                 mock.patch.object(m, "svc_ingest_cards", fake_ingest), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1, {})
+            pass_sid = m.strategy_id_of("aa" * 32)
+            fail_sid = m.strategy_id_of("bb" * 32)
+            self.assertEqual(calls["register"], [pass_sid],
+                             "fail cards NEVER register (§8.2#9)")
+            self.assertEqual(calls["activate"], [pass_sid],
+                             "register is always followed by activate")
+            self.assertEqual(calls["ingest"], 1, "fail card: taboo ingest")
+            by_exp = {s["exp_id"]: s for s in out["settled"]}
+            self.assertTrue(by_exp["E-0001"]["stratum"]["registered"])
+            self.assertTrue(by_exp["E-0001"]["stratum"]["activated"])
+            self.assertFalse(by_exp["E-0002"]["stratum"]["registered"])
+            self.assertEqual(by_exp["E-0002"]["stratum"]["reason"],
+                             "fail_verdict_taboo_single_source")
+            self.assertTrue(by_exp["E-0002"]["astrolabe"]["ingested"] >= 0)
+            self.assertTrue(out["verify_ok"])
+            self.assertFalse(out["verify_fail"])
+            self.assertFalse(out["distill_fail"])
+            self.assertEqual(out["cost_calls_llm"], 0,
+                             "distillation is zero-LLM (§7-3)")
+
+    def test_verify_gate_records_verify_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree_with_cards(Path(td))
+            tree.joinpath("b", "w0", "astrolabe").mkdir(parents=True)
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_ingest_cards",
+                                   lambda *a, **k: {"assets_registered": 1}
+                                   ), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "RED"}):
+                out = m.svc_distill(tree, "w0", 1, 1, {})
+            self.assertFalse(out["verify_ok"])
+            self.assertTrue(out["verify_fail"])
+            self.assertEqual(out["verify"]["status"], "RED")
+
+    def test_verify_gate_survives_service_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree_with_cards(Path(td))
+            tree.joinpath("b", "w0", "astrolabe").mkdir(parents=True)
+
+            def boom(store):
+                raise m.ServiceError("verify: exit 2: ghost pin",
+                                     exit_code=2)
+
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_ingest_cards",
+                                   lambda *a, **k: {"assets_registered": 1}
+                                   ), \
+                 mock.patch.object(m, "svc_astrolabe_verify", boom):
+                out = m.svc_distill(tree, "w0", 1, 1, {})
+            self.assertTrue(out["verify_fail"])
+            self.assertIn("ghost pin", out["verify"]["error"])
+
+    def test_verify_gate_absent_store_is_not_applicable(self):
+        # a world that has never ingested has NO store root: the gate
+        # records store_absent and does not fail (zero events ⇒ empty
+        # face by construction; §3.1 targets graph integrity)
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree_with_cards(Path(td))
+            (tree / "b" / "w0" / "t1" / "cards" / "E-0002.json").unlink()
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: {}), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   side_effect=AssertionError(
+                                       "no store, nothing to verify")):
+                out = m.svc_distill(tree, "w0", 1, 1, {})
+            self.assertTrue(out["verify_ok"])
+            self.assertTrue(out["verify"]["store_absent"])
+            self.assertFalse(out["verify_fail"])
+            self.assertEqual(out["verify"]["status"], "absent")
+
+    def test_distill_failure_keeps_trial_and_records_distill_fail(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree_with_cards(Path(td))
+
+            def refused(registry, team, sid, note):
+                raise m.ServiceError("register: exit 2: duplicate",
+                                     exit_code=2)
+
+            with mock.patch.object(m, "svc_stratum_register", refused), \
+                 mock.patch.object(m, "svc_ingest_cards",
+                                   lambda *a, **k: {"assets_registered": 1}
+                                   ), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1, {})  # must NOT raise
+            self.assertTrue(out["distill_fail"])
+            self.assertEqual(len(out["distill_errors"]), 1)
+            self.assertEqual(out["settled"][0]["stratum"]["registered"],
+                             False, "§8.2#6-i: trial result is kept")
+
+
+class TestVerifyFailFrozenFaces(unittest.TestCase):
+    """Fix B: a verify-fail world freezes its SUBSEQUENT injection faces
+    (§3.1 fail-closed) — and the audit faces must assert the freeze,
+    never flag it as drift."""
+
+    def test_dedup_prep_freezes_face_but_keeps_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            order, face11, gate, meta = m._svc_dedup_prep(
+                tree, "b", "w0", 2, [], frozen_faces={"w0"})
+            self.assertEqual(order, m.ORDER_TEMPLATE,
+                             "frozen face adds zero bytes")
+            self.assertTrue(face11["frozen"])
+            self.assertTrue(face11["verify_fail_frozen"])
+            self.assertIsNone(face11["seg_sha256"])
+            self.assertIsNotNone(gate, "dedup gate stays armed")
+            self.assertEqual(meta["face_frozen_by"], "verify_fail")
+            order2, face112, _, meta2 = m._svc_dedup_prep(
+                tree, "b", "w0", 2, [], frozen_faces=set())
+            self.assertFalse(face112["verify_fail_frozen"])
+            self.assertIsNone(meta2["face_frozen_by"])
+
+    def test_expected_call1_uses_base_for_frozen_face(self):
+        row = {"arm": "b", "arm_trial": 2, "world": "w0",
+               "face11": {"astrolabe_watermark": None,
+                          "verify_fail_frozen": True}}
+        with mock.patch.object(m, "svc_face11_state",
+                               side_effect=AssertionError(
+                                   "frozen face must not be recomputed")):
+            self.assertEqual(m._svc_expected_call1(row, Path("."), "base"),
+                             "base")
+
+    def test_face11_integrity_asserts_freeze_accounting(self):
+        good = {"arm": "b", "arm_trial": 3, "world": "w0", "distill":
+                {"verify_fail": True},
+                "face11": {"verify_fail_frozen": True, "frozen": True,
+                           "seg_sha256": None,
+                           "astrolabe_watermark": 4}}
+        self.assertEqual(m._svc_face11_integrity(good, Path(".")), [])
+        bad_seg = {**good, "face11": {**good["face11"],
+                                      "seg_sha256": "x" * 64}}
+        self.assertTrue(m._svc_face11_integrity(bad_seg, Path(".")),
+                        "frozen face must be frozen-empty")
+        no_flag = {**good, "distill": {"verify_fail": False}}
+        self.assertTrue(m._svc_face11_integrity(no_flag, Path(".")),
+                        "freeze without verify_fail accounting is a "
+                        "violation")
+        no_wm = {**good, "face11": {**good["face11"],
+                                    "astrolabe_watermark": None}}
+        self.assertTrue(m._svc_face11_integrity(no_wm, Path(".")),
+                        "frozen face still needs its watermark")
+
+
+class TestDeflationContamination(unittest.TestCase):
+    """Fix C (§5.1 item 9): every settlement row must source from its own
+    arm/world trial artifacts; family checks are world-level and cannot
+    catch same-world cross-arm leakage."""
+
+    @staticmethod
+    def _cell(root: Path, arm: str, world: str, *,
+              cards: list[dict], rows: list[dict]) -> None:
+        cdir = root / arm / world / "t1" / "cards"
+        cdir.mkdir(parents=True, exist_ok=True)
+        for c in cards:
+            (cdir / f"{c['exp_id']}.json").write_text(
+                json.dumps(c, sort_keys=True) + "\n", encoding="utf-8")
+        reg = root / arm / world / "registry.jsonl"
+        reg.write_text(
+            "\n".join(json.dumps(r, sort_keys=True) for r in rows) + "\n",
+            encoding="utf-8")
+
+    CARD_A = {"exp_id": "E-0001", "hyp_id": "H-0001", "verdict": "pass"}
+    CARD_B = {"exp_id": "E-0001", "hyp_id": "H-0002", "verdict": "fail"}
+
+    def test_clean_tree_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._cell(root, "a", "w0", cards=[self.CARD_A], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0001"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0001", "verdict": "pass"}])
+            self._cell(root, "b", "w0", cards=[self.CARD_B], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0002"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0002", "verdict": "fail"}])
+            report = m._svc_deflation_contamination(root)
+            self.assertTrue(report["clean"], report["violations"])
+            self.assertEqual(report["violations"], [])
+
+    def test_same_world_cross_arm_row_is_caught(self):
+        # arm B's registry carries arm A's settlement: exp_id collides
+        # (E-0001 everywhere) but the hyp_id was never pre-registered in
+        # B's registry — exactly the world-level-family blind spot.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._cell(root, "a", "w0", cards=[self.CARD_A], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0001"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0001", "verdict": "pass"}])
+            self._cell(root, "b", "w0", cards=[self.CARD_B], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0002"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0001", "verdict": "pass"}])   # <- leaked row
+            report = m._svc_deflation_contamination(root)
+            self.assertFalse(report["clean"])
+            self.assertTrue(any("b_w0" in v for v in report["violations"]),
+                            report["violations"])
+
+    def test_row_without_any_card_is_caught(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._cell(root, "a", "w2", cards=[], rows=[
+                {"type": "experiment", "exp_id": "E-0009",
+                 "hyp_id": "H-0009", "verdict": "pass"}])
+            report = m._svc_deflation_contamination(root)
+            self.assertFalse(report["clean"])
+            self.assertTrue(any("a_w2" in v and "E-0009" in v
+                                for v in report["violations"]))
+
+
+def _svc_synth_row(arm: str, world: str, k: int, trial_no: int, *,
+                   admitted: bool = False, main: bool = False) -> dict:
+    return {"trial_no": trial_no, "round": 1, "arm": arm, "world": world,
+            "family": f"px_{world}", "arm_trial": k,
+            "unit": f"px_{world}_{arm}_t{k:02d}", "pre_registry_lines": 0,
+            "dedup_skips": [], "dedup_gate": None,
+            "face11": {"seg_sha256": None, "n_nodes": 0, "frozen": False,
+                       "dropped": [], "verify_fail_frozen": None,
+                       "astrolabe_watermark": None,
+                       "stratum_watermark": None},
+            "distill": None, "requests": 0, "admitted": admitted,
+            "rankic_mean": 0.1 if admitted else None,
+            "matched": {b: main for b in m.plant.MATCH_BANDS},
+            "budget_exhausted": not admitted, "attribution_classes": [],
+            "blocked_stages": [], "governor_blocked_calls": 0,
+            "unit_metrics": {"merged": 1 if admitted else 0,
+                             "run_log_entries": 3,
+                             "run_log_entries_transport_errors": 0,
+                             "tokens": {"total_tokens": 10},
+                             "llm_latency_s": 0.1, "wall_s": 0.2}}
+
+
+class TestBenchCriteriaRemap(unittest.TestCase):
+    """Fix D (§5.1 v1.3): AB-S1 = purity hard gates + dedup positive
+    control + deflation assertion (hard); verify/distill failures and
+    transport bandwidth downgrade to clean-with-warnings, never FAIL;
+    AB-S2 report-only, AB-S3 descriptive with Wilson anchors; the
+    PLANT-semantic S3/S4 gates are gone."""
+
+    def _summary(self) -> dict:
+        rows = [_svc_synth_row("a", "w0", 1, 1),
+                _svc_synth_row("b", "w0", 1, 2),
+                _svc_synth_row("a", "w2", 1, 4, admitted=True, main=True),
+                _svc_synth_row("b", "w2", 1, 5)]
+        return {"mode": "scripted", "rows": rows, "plan": [],
+                "completed": {"a_w0": 1, "b_w0": 1, "a_w2": 1, "b_w2": 1},
+                "governor": None}
+
+    _PURITY = {"verdict": "clean", "units": [], "warnings": [],
+               "verify_fail_trials": [], "distill_fail_trials": [],
+               "transport_confounded_rounds": [],
+               "deflation_cross_contamination": {"clean": True,
+                                                 "violations": []}}
+
+    def _metrics(self, purity: dict, preflight: dict | None = None
+                 ) -> dict:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            summary = self._summary()
+            preflight = {"dedup_positive_control_hit": True,
+                         **(preflight or {})}
+            return m._svc_aggregate_metrics(
+                base, base, summary, purity, 4, preflight,
+                m.round_transport_pairs(summary))
+
+    def test_plant_semantic_gates_gone_and_hard_faces_present(self):
+        metrics = self._metrics(dict(self._PURITY))
+        crit = metrics["s_criteria"]
+        for gone in ("S1_purity_audit_clean", "S2_positive_control_all_pass",
+                     "S3_arm_a_w0_false_positives_zero",
+                     "S4_arm_a_w2_replication_floor",
+                     "S5_dedup_positive_control_hit"):
+            self.assertNotIn(gone, crit,
+                             "PLANT-semantic gates must not survive (D)")
+        self.assertEqual(metrics["verdict"], "criteria_met")
+        self.assertIn("purity_hard_gates_clean", crit)
+        self.assertIn("deflation_cross_contamination_absent", crit)
+        self.assertIn("dedup_positive_control_hit", crit)
+        self.assertEqual(metrics["ab_s3_discovery_descriptive"]
+                         ["wilson_separability_anchors_pct"],
+                         {"a_0of5_upper": 43.45, "b_5of5_lower": 56.55,
+                          "a_ge1of5_upper": 62.45})
+        self.assertIn("expected_anchor",
+                      metrics["ab_s3_discovery_descriptive"])
+        self.assertIn("reading_rule",
+                      metrics["ab_s2_w0_false_positive_report_only"])
+        self.assertEqual(metrics["positive_control_report_only"]["verdict"],
+                         "missing")
+
+    def test_deflation_failure_is_a_hard_fail(self):
+        purity = {**self._PURITY,
+                  "deflation_cross_contamination": {"clean": False,
+                                                    "violations": ["x"]}}
+        metrics = self._metrics(purity)
+        self.assertEqual(metrics["verdict"], "criteria_not_met")
+        self.assertFalse(
+            metrics["s_criteria"]["deflation_cross_contamination_absent"])
+
+    def test_verify_fail_downgrades_to_clean_with_warnings(self):
+        purity = {**self._PURITY, "verify_fail_trials": [3],
+                  "verify_fail": 1}
+        metrics = self._metrics(purity)
+        self.assertEqual(metrics["verdict"], "clean-with-warnings")
+        self.assertIn("verify_distill_fail_free",
+                      metrics["downgrade_warnings"])
+        self.assertTrue(metrics["s_criteria"]["purity_hard_gates_clean"],
+                        "a downgrade is NOT a hard failure (N6/E#4)")
+
+    def test_confounded_round_downgrades_but_never_fails(self):
+        purity = {**self._PURITY, "transport_confounded_rounds": [1]}
+        metrics = self._metrics(purity)
+        self.assertEqual(metrics["verdict"], "clean-with-warnings")
+        self.assertIn("transport_bandwidth_in_band",
+                      metrics["downgrade_warnings"])
+
+    def test_hard_violation_stays_criteria_not_met(self):
+        purity = {**self._PURITY, "verdict": "violation"}
+        metrics = self._metrics(purity)
+        self.assertEqual(metrics["verdict"], "criteria_not_met")
+
+
+class TestPlanWiring(unittest.TestCase):
+    def test_frozen_plan_rotation_and_monotone_k(self):
+        seq = [(t[3], t[2]) for t in m.TRIAL_PLAN]
+        self.assertEqual(seq,
+                         [x for _ in range(m.ROUNDS) for x in m.ROTATION])
+        for arm in m.ARMS:
+            for world in m.SVCAB_WORLDS:
+                ks = [t[4] for t in m.TRIAL_PLAN
+                      if t[2] == arm and t[3] == world]
+                self.assertEqual(ks, list(range(1, m.ROUNDS + 1)))
+        self.assertEqual([t[0] for t in m.TRIAL_PLAN],
+                         list(range(1, 21)))
+
+    def test_svc_order_text_empty_face_is_byte_identical_base(self):
+        self.assertEqual(m.svc_order_text({"seg": ""}), m.ORDER_TEMPLATE,
+                         "an empty face adds zero bytes: A/B prompts "
+                         "differ exactly by the face")
+        self.assertEqual(
+            m.svc_order_text({"seg": m.FACE11_TEMPLATE + "\nxyz"}),
+            m.ORDER_TEMPLATE + "\n" + m.FACE11_TEMPLATE + "\nxyz")
+
+    def test_svc_run_refuses_default_roots(self):
+        with self.assertRaises(SystemExit):
+            m._svc_run([sys.executable, "-m", "astrolabe",
+                        "--store", "work/astrolabe", "--team", "t",
+                        "inventory"], what="probe")
+        with self.assertRaises(SystemExit):
+            m._svc_run([sys.executable, "-m", "stratum", "list"],
+                       what="probe")
+
+
+if __name__ == "__main__":
+    unittest.main()

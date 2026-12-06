@@ -97,6 +97,7 @@ def run_order(work: Path, snapshot_dir: Path, order_text: str, llm: BaseLLM,
               roles: tuple[str, ...] | list[str] = roles_mod.DEFAULT_ROLES,
               debate_rounds: int = 1,
               settlement_ledger: Path | None = None,
+              dedup_gate: Any = None,
               verbose: bool = True) -> dict[str, Any]:
     work = Path(work)
     if work.exists():
@@ -111,6 +112,11 @@ def run_order(work: Path, snapshot_dir: Path, order_text: str, llm: BaseLLM,
     if settlement_ledger is not None:
         cal_mult, cal_basis = settlement_mod.admission_multiplier(
             settlement_mod.SettlementLedger(Path(settlement_ledger)), family)
+    # SVC-AB opt-in dedup hook (exp-svc-ab-01 design §3.2): default None
+    # keeps this loop byte-identical to the pre-hook behaviour; the B-arm
+    # runner passes a closure that consults its own arm/world registries.
+    if dedup_gate is not None and not callable(dedup_gate):
+        raise ValueError("dedup_gate must be callable sha256 -> decision")
     log = print if verbose else (lambda *a, **k: None)
 
     info = snapshot.fingerprint(snapshot_dir)
@@ -207,6 +213,26 @@ def run_order(work: Path, snapshot_dir: Path, order_text: str, llm: BaseLLM,
             history.append(record)
             log(f"[{it}] factor      BLOCKED at llm: {str(exc)[:90]}")
             continue
+        # -- 2a) dedup gate (SVC-AB §3.2): AFTER the factor call, BEFORE any
+        # sandbox/settlement work. The skip spares the sandbox settlement,
+        # OOS and review — never the LLM calls, which already happened. A
+        # skipped iteration produces no E card; the H card stays as-is and
+        # the landing facts are recorded here and in the runner's dedup
+        # ledger (pw3 audits against the run log, no card schema change).
+        if dedup_gate is not None:
+            code_sha = sha256_bytes(code.encode("utf-8"))
+            decision = dedup_gate(code_sha)
+            if decision:
+                source = (decision.get("source", "unknown")
+                          if isinstance(decision, dict) else "unknown")
+                record.update({"mechanical_dedup_skip": 1,
+                               "hyp_id": hyp_id,
+                               "dedup": {"factor_code_sha256": code_sha,
+                                         "source": source}})
+                summary_iterations.append(record)
+                history.append(record)
+                log(f"[{it}] dedup       SKIP {code_sha[:12]}… ({source})")
+                continue
         try:
             full_frame = engine.load_frame(snapshot_dir)
             matrix = run_factor(code, full_frame.closes, full_frame.tickers,
