@@ -344,6 +344,144 @@ class EndToEndScriptedRehearsal(unittest.TestCase):
                 (work / "rehearsal" / "manifest.json").read_text(
                     encoding="utf-8"))
             self.assertTrue(all(r["ok"] for r in manifest["replays"]))
+            # split accounting + reconciliation (audit 2.4-4 / 2.4-2):
+            # a clean rehearsal is all-answered, report-only row present
+            for u in purity["units"]:
+                self.assertEqual(u["n_calls"], u["n_calls_answered"])
+                self.assertEqual(u["n_transport_errors"], 0)
+                self.assertEqual(u["response_pairing_violations"], [])
+            self.assertEqual(
+                purity["transport_reconciliation"]["match"], True)
+
+
+class TombstoneReplayAudit(unittest.TestCase):
+    """End-to-end (audit 2.4-6-i): a recorded unit whose transcript
+    carries transport tombstones must pass the pw3 replay — the holes
+    are re-enacted verbatim, the replay's own log carries tombstones at
+    the same positions, sequence equality is hole-strict, and the
+    hash chain (response_sha256=None on tombstones) recomputes clean.
+    """
+
+    TOMB_ERR = "transport failure (TimeoutError: timed out)"
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="plant-tomb-")
+        cls.work = Path(cls._tmp.name)
+        rpe.phase_pw0(cls.work)
+        world = "w2"
+        unit = cls.work / "w2" / "t01"
+        snapshot = rpe.world_snapshot_dir(cls.work, world)
+        order = rpe.ORDER_TEMPLATE
+        # Record with a real mining loop through a scripted queue whose
+        # SECOND call (the factor face) dies on transport: iteration 1
+        # blocks at factor_llm, iteration 2 re-asks the SAME hypothesis
+        # prompt (history now carries the recorded error text verbatim).
+        from qsa.llm import BaseLLM, LLMError
+        import qsa.mining as mining
+        from qsa.ablation import hypothesis as ablation_hypothesis, F_REV
+        from qsa.review import SYSTEM_BULL, SYSTEM_BEAR
+        bull = json.dumps({"side": "bull", "round": 1,
+                           "claims": [{"kind": "mechanism", "statement": "ok"}],
+                           "objections": []})
+        bear = json.dumps({"side": "bear", "round": 1,
+                           "claims": [{"kind": "risk", "statement": "meh"}],
+                           "objections": []})
+        # call plan (debate_rounds=1): it1 hyp, factor(TOMB), it2 hyp,
+        # factor, review bull, review bear — 6 answers
+        answers: list = [
+            ablation_hypothesis("20240318:20240506"),   # 1
+            None,                                        # 2  transport hole
+            ablation_hypothesis("20240318:20240506"),   # 3
+            F_REV,                                       # 4
+            bull,                                        # 5
+            bear,                                        # 6
+        ]
+
+        # one transport hole exactly at recording position 2
+        tomb_err = cls.TOMB_ERR
+
+        class _Queue(BaseLLM):
+            def __init__(self):
+                super().__init__(unit / "run_log.jsonl")
+                self._answers = list(answers)
+                self._n = 0
+
+            def _complete(self, system, user):
+                a = self._answers[self._n]
+                self._n += 1
+                if a is None:
+                    raise LLMError(tomb_err)
+                return a
+
+        mining.run_order(unit, snapshot, order, _Queue(), budget=2,
+                         family=rpe.world_family(world),
+                         roles=rpe.DEFAULT_ROLES,
+                         debate_rounds=rpe.DEBATE_ROUNDS, verbose=False)
+        cls.row = {"world": world, "trial": 1, "budget": 2,
+                   "debate_rounds": rpe.DEBATE_ROUNDS,
+                   "pre_registry_lines": 0,
+                   "unit_dir": "w2/t01",
+                   "run_log": str((unit / "run_log.jsonl").relative_to(
+                       cls.work))}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_recording_actually_carries_one_tombstone(self):
+        entries = [json.loads(l) for l in
+                   (self.work / self.row["run_log"]).read_text(
+                       encoding="utf-8").splitlines() if l.strip()]
+        tombs = [e for e in entries if e.get("response") is None]
+        self.assertEqual(len(tombs), 1)
+        self.assertEqual(tombs[0]["transport_error"], self.TOMB_ERR)
+        self.assertIsNone(tombs[0]["response_sha256"])
+        self.assertEqual(tombs[0]["seq"], 2)         # hole at position 2
+
+    def test_pw3_replay_reenacts_the_hole_strictly(self):
+        with tempfile.TemporaryDirectory(prefix="plant-tomb-replay-") as td:
+            rep = rpe._replay_trial(self.work, self.work, Path(td), self.row)
+        self.assertTrue(rep["ok"], rep)
+        self.assertTrue(rep["sequence_identical"])
+        # hole-strict accounting: answered and tombstone counts match
+        self.assertEqual(rep["recorded_calls"], rep["recorded_answered"]
+                         + rep["recorded_transport_errors"])
+        self.assertGreater(rep["recorded_transport_errors"], 0)
+        self.assertEqual(rep["replayed_transport_errors"],
+                         rep["recorded_transport_errors"])
+        self.assertEqual(rep["replayed_answered"],
+                         rep["recorded_answered"])
+        # a faithful replay leaves NO exception behind: the recorded
+        # hole was re-enacted as a tombstone, and the replay's own log
+        # carries the recorded error text byte-identically (verified in
+        # the replay unit's run log below the tempdir teardown).
+        self.assertIsNone(rep["detail"])
+
+    def test_hash_chain_with_tombstones_recomputes_clean(self):
+        log = self.work / self.row["run_log"]
+        audit = rpe._audit_run_log(log, expected_call1=None)
+        self.assertTrue(audit["hash_chain_ok"])
+        self.assertEqual(audit["response_pairing_violations"], [])
+        self.assertEqual(audit["n_transport_errors"], 1)
+        self.assertEqual(audit["n_calls_answered"],
+                         audit["n_calls"] - 1)
+
+    def test_broken_pairing_is_a_violation_not_a_crash(self):
+        # audit 2.4-3: response=None but response_sha256≠None must be
+        # flagged, never crash on None.encode()
+        log = self.work / self.row["run_log"]
+        poisoned = self.work / "poisoned.jsonl"
+        entries = [json.loads(l) for l in
+                   log.read_text(encoding="utf-8").splitlines() if l.strip()]
+        for e in entries:
+            if e.get("response") is None:
+                e["response_sha256"] = "f" * 64
+        poisoned.write_text("".join(json.dumps(e) + "\n" for e in entries),
+                            encoding="utf-8")
+        audit = rpe._audit_run_log(poisoned, expected_call1=None)
+        self.assertFalse(audit["hash_chain_ok"])
+        self.assertEqual(audit["response_pairing_violations"], [2])
 
 
 if __name__ == "__main__":

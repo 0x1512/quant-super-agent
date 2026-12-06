@@ -36,7 +36,11 @@ _spec = importlib.util.spec_from_file_location(
     "run_llmloop_live", ROOT / "examples" / "run_llmloop_live.py")
 runner = importlib.util.module_from_spec(_spec)
 # registered so the fork pool can pickle runner functions by reference
-sys.modules.setdefault("run_llmloop_live", runner)
+# (and so run_plant_experiment's ``from run_llmloop_live import …`` —
+# executed AFTER this module registers the name — binds the SAME module
+# object; two module instances would break Pool pickling with
+# "not the same object" when both test modules run in one session)
+sys.modules["run_llmloop_live"] = runner
 _spec.loader.exec_module(runner)
 
 from qsa.llm import LLMError, ScriptedLLM          # noqa: E402
@@ -86,7 +90,7 @@ class ReplayParity(unittest.TestCase):
                           run_log=rec / "run_log.jsonl")
         run_order(rec, cls.root / "snapshot", ORDER, llm, budget=BUDGET,
                   family=FAMILY, debate_rounds=0, verbose=False)
-        cls.pairs = runner.load_transcript(rec / "run_log.jsonl")
+        cls.triples = runner.load_transcript(rec / "run_log.jsonl")
         cls.n_units = 4
 
     @classmethod
@@ -100,16 +104,18 @@ class ReplayParity(unittest.TestCase):
         jobs = [{"unit_dir": str(self.root / f"{tag}_k{k}" / f"unit_{i:02d}"),
                  "snapshot": str(self.root / "snapshot"), "order": ORDER,
                  "budget": BUDGET, "debate_rounds": 0, "family": FAMILY,
-                 "pairs": self.pairs}
+                 "triples": self.triples}
                 for i in range(self.n_units)]
         return runner._replay_map(jobs, min(k, self.n_units))
 
     def test_transcript_records_the_full_conversation(self):
-        self.assertEqual(len(self.pairs), 4)      # 2 iterations × 2 calls
-        # sha256 fields are real digests, responses carried verbatim
-        for sha, response in self.pairs:
+        self.assertEqual(len(self.triples), 4)    # 2 iterations × 2 calls
+        # sha256 fields are real digests, responses carried verbatim,
+        # no transport holes in a clean scripted recording
+        for sha, response, err in self.triples:
             self.assertEqual(len(sha), 64)
             self.assertTrue(response)
+            self.assertIsNone(err)
 
     def test_byte_identical_for_every_k(self):
         per_k = {k: self._replay(k) for k in K_LADDER}
@@ -145,14 +151,14 @@ class ReplayHarness(unittest.TestCase):
         llm = ScriptedLLM([H_FAIL, CODE], run_log=rec / "run_log.jsonl")
         run_order(rec, self.root / "snapshot", ORDER, llm, budget=1,
                   family=FAMILY, debate_rounds=0, verbose=False)
-        self.pairs = runner.load_transcript(rec / "run_log.jsonl")
+        self.triples = runner.load_transcript(rec / "run_log.jsonl")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_prompt_mismatch_fails_loudly(self):
-        poisoned = [(sha + "0" if i == 0 else sha, resp)
-                    for i, (sha, resp) in enumerate(self.pairs)]
+        poisoned = [(sha + "0" if i == 0 else sha, resp, err)
+                    for i, (sha, resp, err) in enumerate(self.triples)]
         llm = runner.ReplayScriptedLLM(poisoned)
         with self.assertRaises(LLMError) as ctx:
             llm._complete("system", "user")
@@ -162,8 +168,8 @@ class ReplayHarness(unittest.TestCase):
         # the prompt hash must be the REAL digest of the prompt the
         # loop will ask — the checker rejects synthetic prompts by design
         prompt_sha = sha256_bytes(b"system\x00user")
-        pairs = [(prompt_sha, "first"), (prompt_sha, "second")]
-        llm = runner.ReplayScriptedLLM(pairs)
+        triples = [(prompt_sha, "first", None), (prompt_sha, "second", None)]
+        llm = runner.ReplayScriptedLLM(triples)
         llm._complete("system", "user")
         llm._complete("system", "user")
         with self.assertRaises(LLMError) as ctx:
@@ -191,7 +197,134 @@ class ReplayHarness(unittest.TestCase):
         log.write_text("".join(json.dumps(r) + "\n" for r in rows),
                        encoding="utf-8")
         self.assertEqual(runner.load_transcript(log),
-                         [("a" * 64, "first"), ("c" * 64, "second")])
+                         [("a" * 64, "first", None),
+                          ("c" * 64, "second", None)])
+
+    def test_load_transcript_old_format_and_tombstone_rows(self):
+        """Backward compatibility (audit 2.4-6-ii): a log with no
+        ``transport_error`` key replays unchanged; a tombstone row
+        (response=None + transport_error) becomes a (sha, None, err)
+        triple at its exact sequence position."""
+        log = self.root / "mixed.jsonl"
+        rows = [{"seq": 1, "model": "scripted", "prompt_sha256": "a" * 64,
+                 "response_sha256": "b" * 64, "system": "s", "user": "u",
+                 "response": "answered"},
+                {"seq": 2, "model": "scripted", "prompt_sha256": "c" * 64,
+                 "response_sha256": None, "system": "s", "user": "u",
+                 "response": None,
+                 "transport_error": "transport failure (TimeoutError: x)"}]
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows),
+                       encoding="utf-8")
+        self.assertEqual(runner.load_transcript(log),
+                         [("a" * 64, "answered", None),
+                          ("c" * 64, None,
+                           "transport failure (TimeoutError: x)")])
+
+
+# ------------------------------------------------- tombstone replay (D3)
+def _replay_log(path: Path) -> list[dict]:
+    return [json.loads(l) for l in
+            path.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+class ReplayTombstone(unittest.TestCase):
+    """A recording that carries transport tombstones replays with NO
+    exemption: the recorded error text is re-raised verbatim at the
+    recorded position, the replay's own log gains a tombstone row at
+    the same position (response=None, response_sha256=None), and the
+    sequence stays aligned — the pw3 'evidence invalid' defect class
+    (EXP-PLANT-01: 19 holes / 'replay w2: evidence invalid').
+    """
+
+    ERR = "transport failure (TimeoutError: timed out)"
+
+    def _transcript(self, hole_index: int | None) -> list[tuple]:
+        """(sha, response, err) triples for a synthetic 3-call script."""
+        def sha(n: int) -> str:
+            return sha256_bytes(f"system{n}\x00user{n}".encode())
+        calls = [(sha(0), f"answer-0", None),
+                 (sha(1), f"answer-1", None),
+                 (sha(2), f"answer-2", None)]
+        if hole_index is not None:
+            sha_i, resp, _ = calls[hole_index]
+            calls[hole_index] = (sha_i, None, self.ERR)
+        return calls
+
+    def _serve(self, triples, tmp: Path):
+        """Drive a ReplayScriptedLLM through its own recording VIA THE
+        PUBLIC ``complete`` (the logging face — tombstones are booked
+        by BaseLLM.complete, not by ``_complete``); returns (results,
+        replay_log_rows)."""
+        llm = runner.ReplayScriptedLLM(triples, run_log=tmp / "run_log.jsonl")
+        results: list = []
+        for i, (sha, _resp, _err) in enumerate(triples):
+            try:
+                results.append(llm.complete(f"system{i}", f"user{i}"))
+            except LLMError as exc:
+                results.append(f"RAISED:{exc}")
+        rows = _replay_log(tmp / "run_log.jsonl") if (
+            tmp / "run_log.jsonl").exists() else []
+        return results, rows
+
+    def test_middle_tombstone_replays_verbatim_and_rebooks(self):
+        with tempfile.TemporaryDirectory() as td:
+            triples = self._transcript(1)
+            results, rows = self._serve(triples, Path(td))
+            self.assertEqual(results[1], f"RAISED:{self.ERR}")
+            self.assertEqual(results[0], "answer-0")
+            self.assertEqual(results[2], "answer-2")   # later calls aligned
+            self.assertEqual(len(rows), 3)
+            self.assertIsNone(rows[1]["response"])
+            self.assertIsNone(rows[1]["response_sha256"])
+            self.assertEqual(rows[1]["transport_error"], self.ERR)
+            self.assertEqual([r["prompt_sha256"] for r in rows],
+                             [t[0] for t in triples])
+
+    def test_first_call_tombstone_replays_verbatim(self):
+        with tempfile.TemporaryDirectory() as td:
+            triples = self._transcript(0)
+            results, rows = self._serve(triples, Path(td))
+            self.assertEqual(results[0], f"RAISED:{self.ERR}")
+            self.assertEqual(rows[0]["transport_error"], self.ERR)
+            self.assertIsNone(rows[0]["response_sha256"])
+            self.assertEqual(len(rows), 3)
+
+    def test_hole_free_recording_replays_unchanged(self):
+        # backward compatibility: no transport_error key anywhere ->
+        # behavior identical to the pre-tombstone replay face
+        with tempfile.TemporaryDirectory() as td:
+            triples = self._transcript(None)
+            results, rows = self._serve(triples, Path(td))
+            self.assertEqual(results, ["answer-0", "answer-1", "answer-2"])
+            self.assertEqual([r["response"] for r in rows],
+                             ["answer-0", "answer-1", "answer-2"])
+            self.assertTrue(all("transport_error" not in r for r in rows))
+
+    def test_tampered_tombstone_prompt_is_caught(self):
+        # hash-chain discipline holds on tombstone rows: poison a
+        # tombstone's prompt hash -> loud mismatch, never a silent pass
+        with tempfile.TemporaryDirectory() as td:
+            triples = self._transcript(1)
+            poisoned = list(triples)
+            sha_i, _resp, err = poisoned[1]
+            poisoned[1] = (sha_i[:-1] + ("0" if sha_i[-1] != "0" else "1"),
+                           _resp, err)
+            llm = runner.ReplayScriptedLLM(poisoned)
+            with self.assertRaises(LLMError) as ctx:
+                llm._complete("system1", "user1")
+            self.assertIn("mismatch", str(ctx.exception))
+
+    def test_corrupt_tombstone_row_without_error_text_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            triples = self._transcript(1)
+            sha_i, _resp, _err = triples[1]
+            bad = list(triples)
+            bad[1] = (sha_i, None, None)     # None response, no error text
+            llm = runner.ReplayScriptedLLM(bad)
+            llm._complete("system0", "user0")            # reach the hole
+            with self.assertRaises(LLMError) as ctx:
+                llm._complete("system1", "user1")
+            self.assertIn("corrupt recording", str(ctx.exception))
 
 
 class OfflineGates(unittest.TestCase):
@@ -623,9 +756,9 @@ class UnitMetricsTranscriptShape(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_load_transcript_stays_tuple_shaped(self):
-        pairs = runner.load_transcript(self.root / "unit" / "run_log.jsonl")
-        self.assertEqual(len(pairs), 2)
-        self.assertTrue(all(isinstance(pair, tuple) for pair in pairs))
+        triples = runner.load_transcript(self.root / "unit" / "run_log.jsonl")
+        self.assertEqual(len(triples), 2)
+        self.assertTrue(all(isinstance(t, tuple) for t in triples))
 
     def test_unit_metrics_reads_dict_rows_off_the_same_log(self):
         log = self.root / "unit" / "run_log.jsonl"
@@ -633,6 +766,9 @@ class UnitMetricsTranscriptShape(unittest.TestCase):
                                        0.05, self.root, 1, 0)
         self.assertEqual(metrics["family"], FAMILY)
         self.assertEqual(metrics["run_log_entries"], 2)
+        # split accounting (audit 2.4-4): a clean log is 2 answered / 0
+        self.assertEqual(metrics["run_log_entries_answered"], 2)
+        self.assertEqual(metrics["run_log_entries_transport_errors"], 0)
         self.assertEqual(metrics["merged"], 1)
         self.assertEqual(metrics["requests"], 2)
         self.assertEqual(metrics["tokens"]["unreported_calls"], 2)
