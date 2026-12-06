@@ -168,7 +168,11 @@ MON_PREM_CODE = '''def factor(closes, tickers, dates, i):
             y -= 1
         kk, jj = y % 100, y // 100
         h = (q + 13 * (m + 1) // 5 + kk + kk // 4 + jj // 4 + 5 * jj) % 7
-        if (h + 5) % 7 == 0:  # 0=Mon (Zeller: h=2 is Monday; one def per factor)
+        # Monday test, Zeller h (0=Sat, 1=Sun, 2=Mon, ...): Monday iff h==2,
+        # i.e. (h+5)%7==0. Do NOT "fix" to (h+6)%7 — that selects h==1
+        # (Sunday), which is empty on a Mon-Fri trading calendar and zeroes
+        # out the Monday subsample (phase-2/3 interception, 2026-12).
+        if (h + 5) % 7 == 0:  # one def per factor; gate side: date.weekday()==0
             is_mon[pos] = True
         else:
             is_mon[pos] = False
@@ -248,22 +252,37 @@ def _prepare(args: Any) -> tuple[Path, Path, Path, Path, Path, Path]:
 
     snap_cross = work / "snap_cross"
     if not (snap_cross / "MANIFEST.json").exists():
+        dm0_path = data / "viewcheck_series" / "manifest.json"
+        dm0 = (json.loads(dm0_path.read_text(encoding="utf-8"))
+               if dm0_path.exists() else {})
+        snap_id = dm0.get("snapshot_id", "viewcheck-cross-panel")
         ingest_csv(main_csv, snap_cross, volume_col="volume", open_col="open",
-                   snapshot_id="viewcheck-cross-panel", meta_dir=meta_dir)
+                   snapshot_id=snap_id, meta_dir=meta_dir)
     snap_series = work / "snap_series"
     if not (snap_series / "MANIFEST.json").exists():
+        # real legs carry their own provenance manifest (units verbatim,
+        # mechanical disclosure breakpoint = the fetched series' last date);
+        # the synthetic fixture falls back to its registered annotations
+        dm_path = data / "viewcheck_series" / "manifest.json"
+        dm = (json.loads(dm_path.read_text(encoding="utf-8"))
+              if dm_path.exists() else {})
+        idx_f = dm.get("files", {}).get("index_daily.csv", {})
+        nb_f = dm.get("files", {}).get("northbound_daily.csv", {})
+        idx_units = idx_f.get("units") or {
+            "close": "index points (synthetic seeded series)",
+            "volume": "lots (synthetic seeded series)"}
+        nb_units = nb_f.get("units") or {
+            "north_money": "million CNY (synthetic seeded series)"}
+        nb_bp = (nb_f.get("disclosure_breakpoint") or {}
+                 ).get("northbound_daily") or "20240531"
+        sid = dm.get("snapshot_id", "viewcheck-series")
         ingest_series_csv(index_csv, snap_series, name="index_daily",
                           value_cols=("close", "volume"),
-                          snapshot_id="viewcheck-series",
-                          units={"close": "index points (synthetic seeded "
-                                         "series)",
-                                 "volume": "lots (synthetic seeded series)"})
+                          snapshot_id=sid, units=idx_units)
         ingest_series_csv(north_csv, snap_series, name="northbound_daily",
                           value_cols=("north_money",),
-                          snapshot_id="viewcheck-series",
-                          units={"north_money": "100 million CNY (synthetic "
-                                                "seeded series)"},
-                          disclosure_breakpoint="20240531")
+                          snapshot_id=sid, units=nb_units,
+                          disclosure_breakpoint=nb_bp)
 
     # the frozen registry is never mutated: experiments settle into a
     # verbatim copy, rebuilt fresh every run (rerunnable, deterministic)
@@ -289,6 +308,7 @@ def _evaluate_card(h: dict[str, Any], snap_cross: Path, snap_series: Path,
             "exp_id": _exp_id(h["hyp_id"]),
             "hyp_id": h["hyp_id"],
             "window": h["window"],
+            "oos_window": h.get("oos_window"),
             "snapshot_hash": snapshot.fingerprint(snap_series).manifest_hash,
             "engine": viewcheck.EVAL_ID,
             "metrics": payload["metrics"],
@@ -320,6 +340,7 @@ def _evaluate_card(h: dict[str, Any], snap_cross: Path, snap_series: Path,
             "exp_id": _exp_id(h["hyp_id"]),
             "hyp_id": h["hyp_id"],
             "window": h["window"],
+            "oos_window": h.get("oos_window"),
             "snapshot_hash": snapshot.fingerprint(snap_cross).manifest_hash,
             "engine": engine.EVAL_ID,
             "factor_code": code,
@@ -342,6 +363,7 @@ def _cross_card(h: dict[str, Any], snap: Path, cb: dict[str, Any],
         "exp_id": _exp_id(h["hyp_id"]),
         "hyp_id": h["hyp_id"],
         "window": h["window"],
+        "oos_window": h.get("oos_window"),
         "snapshot_hash": snapshot.fingerprint(snap).manifest_hash,
         "engine": viewcheck.CROSS_EVAL_ID,
         "metrics": dict(cb["summary"]),
