@@ -1073,5 +1073,115 @@ class TestInconclusiveSkipWithReason(unittest.TestCase):
             {"a": [], "b": []})
 
 
+class TestAmendment2Attribution(unittest.TestCase):
+    """B2/N2 (v1.3-amendment-2): version-hash attribution in the seal
+    manifest (card L478 — engine/contract code sha256 + HEAD pin + design
+    card sha; the semantic EVAL_ID string alone is not attribution) and
+    blocked iterations counted BY CLASS, columns never mixed."""
+
+    # ---- B2: engine_version seal ------------------------------------
+    def test_code_anchors_pin_a_real_ancestor_commit(self):
+        import subprocess
+        seal = m._engine_version_seal()
+        if not seal["head_commit"]:
+            self.skipTest("no git HEAD on this machine")
+        for face, pin in m.CODE_ANCHORS.items():
+            probe = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", pin, "HEAD"],
+                cwd=_ROOT, capture_output=True, text=True)
+            self.assertEqual(
+                probe.returncode, 0,
+                f"{face} anchor {pin} must be HEAD itself or an ancestor "
+                "of HEAD — never a dangling or future sha")
+
+    def test_engine_version_hashes_the_whole_engine_and_runner(self):
+        import hashlib
+        seal = m._engine_version_seal()
+        self.assertEqual(seal["eval_id"], m.plant.engine.EVAL_ID)
+        for rel in ("qsa/engine.py", "qsa/mining.py", "qsa/sandbox.py",
+                    "examples/run_svcab_experiment.py"):
+            live = hashlib.sha256((_ROOT / rel).read_bytes()).hexdigest()
+            self.assertEqual(seal["code_sha256"][rel], live,
+                             f"{rel} hash must match the live bytes")
+
+    def test_design_card_sha_is_real_when_reachable(self):
+        import hashlib
+        card = m._engine_version_seal()["design_card"]
+        self.assertEqual(card["path"], m.DESIGN_CARD)
+        if card["sha256"] is not None:
+            real = hashlib.sha256(
+                Path(card["resolved"]).read_bytes()).hexdigest()
+            self.assertEqual(card["sha256"], real)
+        else:
+            self.assertIsNone(card["resolved"])
+            self.assertIn("not reachable", card.get("note", ""))
+
+    def test_seal_manifest_carries_engine_version_and_anchors(self):
+        with tempfile.TemporaryDirectory() as td:
+            manifest = m._svc_seal_manifest(
+                Path(td),
+                {"mode": "scripted", "rows": [], "plan": [],
+                 "completed": {"a_w0": 0, "b_w0": 0, "a_w2": 0, "b_w2": 0},
+                 "governor": None},
+                {"verdict": "clean"},
+                {"verdict": "criteria_met", "s_criteria": {}}, [],
+                caps_violations=[], key_hits=[],
+                evidence=m.TreeDigest("d" * 64, 0, 0),
+                sealed_outputs=m.TreeDigest("e" * 64, 0, 0),
+                preflight={})
+        self.assertEqual(manifest["engine"], m.plant.engine.EVAL_ID)
+        self.assertEqual(manifest["code_anchors"], m.CODE_ANCHORS)
+        self.assertIn("engine_version", manifest)
+        self.assertEqual(manifest["engine_version"]["eval_id"],
+                         m.plant.engine.EVAL_ID)
+        self.assertIn("qsa/engine.py", manifest["engine_version"]
+                      ["code_sha256"])
+
+    # ---- N2: blocked by class, columns never mixed -------------------
+    def _metrics_with_blocked(self, rows: list[dict]) -> dict:
+        with tempfile.TemporaryDirectory() as td:
+            summary = {"mode": "scripted", "rows": rows, "plan": [],
+                       "completed": {"a_w0": len(rows) // 2,
+                                     "b_w0": len(rows) // 2,
+                                     "a_w2": 0, "b_w2": 0},
+                       "governor": None}
+            purity = {"verdict": "clean", "units": [], "warnings": [],
+                      "verify_fail_trials": [], "distill_fail_trials": [],
+                      "transport_confounded_rounds": [],
+                      "deflation_cross_contamination":
+                          {"clean": True, "violations": []}}
+            return m._svc_aggregate_metrics(
+                Path(td), Path(td), summary, purity, 4,
+                {"dedup_positive_control_hit": True},
+                m.round_transport_pairs(summary))
+
+    def test_blocked_by_class_counts_separately(self):
+        rows = [_svc_synth_row("a", "w0", 1, 1),
+                _svc_synth_row("a", "w0", 2, 2),
+                _svc_synth_row("b", "w0", 1, 3)]
+        rows[0]["blocked_stages"] = {"factor_sandbox": 2}
+        rows[1]["blocked_stages"] = {"signal_degeneracy": 1}
+        rows[2]["blocked_stages"] = {"signal_degeneracy": 1, "gate": 1}
+        bbc = self._metrics_with_blocked(rows)["blocked_by_class"]
+        self.assertEqual(bbc["a"]["sandbox_class"], 2)
+        self.assertEqual(bbc["a"]["eval_degeneracy_class"], 1)
+        self.assertEqual(bbc["b"]["sandbox_class"], 0,
+                         "a sandbox-free arm stays zero — never mixed")
+        self.assertEqual(bbc["b"]["eval_degeneracy_class"], 1)
+        self.assertEqual(bbc["b"]["other_stages"], {"gate": 1})
+        self.assertEqual(bbc["a"]["per_world"]["w0"]
+                         ["eval_degeneracy_class"], 1)
+
+    def test_zero_blocked_rows_give_zero_columns(self):
+        bbc = self._metrics_with_blocked(
+            [_svc_synth_row("a", "w0", 1, 1),
+             _svc_synth_row("b", "w0", 1, 2)])["blocked_by_class"]
+        for arm in m.ARMS:
+            self.assertEqual(bbc[arm]["sandbox_class"], 0)
+            self.assertEqual(bbc[arm]["eval_degeneracy_class"], 0)
+            self.assertEqual(bbc[arm]["total_blocked"], 0)
+            self.assertEqual(bbc[arm]["other_stages"], {})
+
+
 if __name__ == "__main__":
     unittest.main()

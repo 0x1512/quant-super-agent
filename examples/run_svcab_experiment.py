@@ -49,6 +49,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -82,7 +83,7 @@ from qsa.snapshot import canonical_json, fingerprint, sha256_bytes, \
 # ------------------------------------------------------------- identities
 EXPERIMENT_ID = "exp-svc-ab-01"
 DESIGN_CARD = "shared/out/arch/exp-svc-ab-01-design-20261207.md"
-CODE_ANCHORS = {"qsa_replay_face": "0b0893cc", "service_cli_face": "814b854"}
+CODE_ANCHORS = {"qsa_replay_face": "9c93153", "service_cli_face": "9c93153"}
 ARMS = ("a", "b")
 #: design §1.2 — the minimal sufficient world pair; no W1/W3 (the treated
 #: variable is the service, not the strength gradient).
@@ -2639,6 +2640,35 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
                     "billing is reconciled in the transport ledger",
         }
 
+    # N2 (v1.3-amendment-2, pw3 disclosure duty): blocked iterations are
+    # counted BY CLASS and the columns are never mixed — the sandbox class
+    # (SandboxError -> stage "factor_sandbox") and the evaluation-degeneracy
+    # class (SignalDegeneracyError, the narrow amendment-2 catch -> stage
+    # "signal_degeneracy") are separate columns; every other stage keeps
+    # its own key under other_stages.
+    blocked_by_class: dict[str, Any] = {}
+    for arm in ARMS:
+        arm_stages: Counter = Counter()
+        per_world: dict[str, Counter] = {}
+        for w in SVCAB_WORLDS:
+            w_stages: Counter = Counter()
+            for r in (x for x in rows if x["arm"] == arm and x["world"] == w):
+                w_stages.update(r.get("blocked_stages") or {})
+            per_world[w] = w_stages
+            arm_stages.update(w_stages)
+        blocked_by_class[arm] = {
+            "sandbox_class": arm_stages.get("factor_sandbox", 0),
+            "eval_degeneracy_class": arm_stages.get("signal_degeneracy", 0),
+            "other_stages": {k: v for k, v in sorted(arm_stages.items())
+                             if k not in ("factor_sandbox",
+                                          "signal_degeneracy")},
+            "total_blocked": sum(arm_stages.values()),
+            "per_world": {w: {"sandbox_class": s.get("factor_sandbox", 0),
+                              "eval_degeneracy_class":
+                                  s.get("signal_degeneracy", 0)}
+                          for w, s in per_world.items()},
+        }
+
     pc_path = Path(world_base) / "pc.json"
     pc = (json.loads(pc_path.read_text(encoding="utf-8"))
           if pc_path.exists() else {"verdict": "missing"})
@@ -2749,6 +2779,7 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
         "settlement_divergence": divergence,
         "trial_position_curves": curves,
         "cost_per_arm_report_only": cost,
+        "blocked_by_class": blocked_by_class,
         "transport_pairs": transport_pairs,
         "transport_confounded_rounds": confounded_rounds,
         "positive_control_report_only": {
@@ -2798,6 +2829,10 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
             "sampling, A 1/1 live), disclosed per arm in "
             "inconclusive_settlement_disclosure; W0 FP is unobservable "
             "without a verdict — symmetric across arms",
+            "blocked iterations are counted BY CLASS (v1.3-amendment-2): "
+            "sandbox class and evaluation-degeneracy class are separate "
+            "columns in blocked_by_class, never mixed — a degenerate "
+            "signal is an honest failed attempt, not a sandbox crash",
         ],
     }
 
@@ -2818,6 +2853,53 @@ def _svc_caps_seal_violations(summary: dict[str, Any],
     return violations
 
 
+def _design_card_seal(root: Path) -> dict[str, Any]:
+    """B2 (v1.3-amendment-2): the governing design card's canonical path
+    plus its sha256 — the card path alone cannot attribute a seal to the
+    exact card revision it ran under. Resolution order: QSA_DESIGN_CARD
+    env override, repo-relative, then the team-blackboard sibling layout;
+    unreachable ⇒ an honest null (attribution metadata, never a gate)."""
+    candidates = [Path(os.environ["QSA_DESIGN_CARD"])
+                  if os.environ.get("QSA_DESIGN_CARD") else None,
+                  root / DESIGN_CARD,
+                  root.parent / "DSA_QiYUAN2" / DESIGN_CARD]
+    for cand in candidates:
+        if cand is not None and cand.is_file():
+            return {"path": DESIGN_CARD, "resolved": str(cand),
+                    "sha256": sha256_bytes(cand.read_bytes())}
+    return {"path": DESIGN_CARD, "resolved": None, "sha256": None,
+            "note": "design card not reachable from the sealing machine"}
+
+
+def _engine_version_seal() -> dict[str, Any]:
+    """B2 (v1.3-amendment-2, card L478: 版本 hash 入 manifest 供归因):
+    version-hash attribution for the seal — the semantic ``EVAL_ID``
+    string alone cannot attribute a seal to the exact engine/contract
+    code that produced it (§1.1.4's service version freeze extended to
+    the engine: both arms run ONE engine version). sha256 over the whole
+    engine package plus the runner (mechanical, no cherry-pick), the
+    HEAD commit the anchors pin, and the design card's path + sha256.
+    Nulls are honest (attribution metadata, never a gate)."""
+    root = Path(__file__).resolve().parents[1]
+    code: dict[str, str] = {}
+    for p in sorted((root / "qsa").glob("*.py")):
+        code[f"qsa/{p.name}"] = sha256_bytes(p.read_bytes())
+    runner = root / "examples" / "run_svcab_experiment.py"
+    code["examples/run_svcab_experiment.py"] = sha256_bytes(
+        runner.read_bytes())
+    head = None
+    try:
+        probe = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                               cwd=root, capture_output=True, text=True,
+                               timeout=10)
+        if probe.returncode == 0:
+            head = probe.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return {"eval_id": plant.engine.EVAL_ID, "head_commit": head,
+            "code_sha256": code, "design_card": _design_card_seal(root)}
+
+
 def _svc_seal_manifest(base: Path, summary: dict[str, Any],
                        purity: dict[str, Any], metrics: dict[str, Any],
                        replays: list[dict[str, Any]], *,
@@ -2832,6 +2914,7 @@ def _svc_seal_manifest(base: Path, summary: dict[str, Any],
         "python": f"{sys.version_info.major}.{sys.version_info.minor}."
                   f"{sys.version_info.micro}",
         "engine": plant.engine.EVAL_ID,
+        "engine_version": _engine_version_seal(),
         "design_card": DESIGN_CARD,
         "code_anchors": CODE_ANCHORS,
         "mode": summary["mode"],
