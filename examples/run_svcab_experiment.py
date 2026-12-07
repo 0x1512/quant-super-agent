@@ -2192,12 +2192,28 @@ def _svc_isolation_scan(tree: Path, unit_tree: Path,
                 errs.append(f"registry row {entry.get('hyp_id', '?')} "
                             f"carries family {fam!r}")
     # service-store containment: any astrolabe/stratum directory must sit
-    # under the B arm's declared roots, never under A or elsewhere
+    # under the B arm's declared roots, never under A or elsewhere.
+    # Scope (post-seal-v1 ruling, amendment-3): the pw1 ``rehearsal/``
+    # subtree is a fixture rehearsal with its own tree (audited inside
+    # pw1); a live-tree rglob would misflag rehearsal stores forever.
+    # The b/ prefix requirement is KEPT: any live astrolabe/stratum
+    # store landing outside the declared b/w*/ roots (or inside a/)
+    # still violates here — covered by TestCheckerScopeFixes negatives.
+    skipped: list[str] = []
     for store_dir in sorted(tree.rglob("astrolabe")) + \
             sorted(tree.rglob("stratum")):
         rel = store_dir.relative_to(tree).as_posix()
+        if rel == "rehearsal" or rel.startswith("rehearsal/"):
+            skipped.append(rel)
+            continue
         if not rel.startswith("b/"):
             errs.append(f"service store outside the B arm: {rel}")
+    if skipped and tree.name != "rehearsal":
+        # disclose the scope narrowing mechanically (never silent)
+        row.setdefault("_isolation_scope_notes", []).append(
+            "scope note: rehearsal stores excluded from the B-arm "
+            "containment scan (fixture tree, audited inside pw1): "
+            + ", ".join(skipped[:4]))
     if row["arm"] == "a":
         hits = scan_artifacts_for_secret(unit_tree, "svcab_w")
         if hits:
@@ -2374,12 +2390,23 @@ def _svc_deflation_contamination(tree: Path) -> dict[str, Any]:
                                .glob("t*/cards/E-*.json")):
                 e = json.loads(card.read_text(encoding="utf-8"))
                 oos = e.get("oos") or {}
-                cards[e["exp_id"]] = {"hyp_id": e.get("hyp_id"),
-                                      "verdict": e.get("verdict"),
-                                      "oos_window": e.get("oos_window")
-                                      or oos.get("window"),
-                                      "trial_dir": card.parent.parent.name,
-                                      "card_sha256": sha256_file(card)}
+                # (trial_dir, exp_id) joint key (post-seal-v1 ruling,
+                # amendment-3): exp_ids restart at E-0001 in EVERY trial
+                # directory, so an exp_id-only index let the last trial's
+                # same-id card shadow earlier ones and misjudge their
+                # settlement rows. Registration matches the row's OWN
+                # trial's card; exp_id collisions across trials are the
+                # normal registry shape, never contamination. True
+                # cross-arm / unregistered leakage is still asserted —
+                # covered by TestDeflationContamination negatives.
+                cards[(card.parent.parent.name, e["exp_id"])] = {
+                    "exp_id": e["exp_id"],
+                    "hyp_id": e.get("hyp_id"),
+                    "verdict": e.get("verdict"),
+                    "oos_window": e.get("oos_window")
+                    or oos.get("window"),
+                    "trial_dir": card.parent.parent.name,
+                    "card_sha256": sha256_file(card)}
             cells[f"{arm}_{w}"] = {"n_settlement_rows": len(exp_rows),
                                    "n_settled_cards": len(cards),
                                    "hyp_ids": hyp_ids,
@@ -2387,10 +2414,38 @@ def _svc_deflation_contamination(tree: Path) -> dict[str, Any]:
     violations: list[str] = []
     for key, cell in cells.items():
         for row in cell["rows"]:
-            card = cell["cards"].get(row.get("exp_id"))
+            # the settlement row's source card lives in ITS OWN trial
+            # directory (registry rows carry trial_dir on the row when
+            # mining writes them; otherwise fall back to any trial whose
+            # card matches hyp_id+verdict — an exp_id collision across
+            # trials is the registry's normal shape, not a mismatch)
+            card = None
+            trial_dirs = row.get("trial_dirs") or [row.get("trial_dir")]
+            for td in trial_dirs:
+                if td and (td, row.get("exp_id")) in cell["cards"]:
+                    card = cell["cards"][(td, row.get("exp_id"))]
+                    break
+            if card is None:
+                matches = [c for (td, eid), c in cell["cards"].items()
+                           if eid == row.get("exp_id")
+                           and c["hyp_id"] == row.get("hyp_id")
+                           and c["verdict"] == row.get("verdict")]
+                if len(matches) == 1:
+                    card = matches[0]
+                elif matches:
+                    card = sorted(matches,
+                                  key=lambda c: c["trial_dir"])[-1]
+                    violations.append(
+                        f"{key}: settlement row {row.get('exp_id')!r} "
+                        f"matches same-id cards in multiple trials "
+                        f"({', '.join(sorted(c['trial_dir'] for c in matches))}) "
+                        f"— resolved to {card['trial_dir']}, registry row "
+                        f"lacks its trial_dir")
+                    continue
             if card is None:
                 owner = next((k for k, c in cells.items()
-                              if row.get("exp_id") in c["cards"]), None)
+                              if any(eid == row.get("exp_id")
+                                     for (_, eid) in c["cards"])), None)
                 where = f" (sourced by {owner})" if owner else \
                     " (no E card anywhere in this tree)"
                 violations.append(f"{key}: settlement row "
@@ -2418,8 +2473,8 @@ def _svc_deflation_contamination(tree: Path) -> dict[str, Any]:
         "cells": {k: {"n_settlement_rows": c["n_settlement_rows"],
                       "n_settled_cards": c["n_settled_cards"],
                       "unregistered_cards": sorted(
-                          set(c["cards"]) - {r.get("exp_id")
-                                             for r in c["rows"]})}
+                          {eid for (_, eid) in c["cards"]}
+                          - {r.get("exp_id") for r in c["rows"]})}
                   for k, c in cells.items()},
         "clean": not violations,
         "violations": violations,
@@ -2687,7 +2742,15 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
     verify_fail_trials = purity.get("verify_fail_trials") or []
     distill_fail_trials = purity.get("distill_fail_trials") or []
     confounded_rounds = purity.get("transport_confounded_rounds") or []
-    dedup_ok = bool(preflight.get("dedup_positive_control_hit"))
+    # preflight dedup control (§5.1-6). pw1 writes the control nested at
+    # dedup_controls.* (the preflight block shape); the top-level key
+    # only exists via preflight_overrides — accept both, prefer the
+    # nested truth (post-seal-v1 ruling, amendment-3: reading the
+    # top-level key alone returned None->False for real passes)
+    dedup_ok = bool(
+        (preflight.get("dedup_controls")
+         or {}).get("dedup_positive_control_hit")
+        or preflight.get("dedup_positive_control_hit"))
     criteria = {
         "purity_hard_gates_clean": purity["verdict"] != "violation",
         "dedup_positive_control_hit": dedup_ok,

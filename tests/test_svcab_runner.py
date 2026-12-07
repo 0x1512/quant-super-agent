@@ -1183,5 +1183,167 @@ class TestAmendment2Attribution(unittest.TestCase):
             self.assertEqual(bbc[arm]["other_stages"], {})
 
 
+class TestCheckerScopeFixes(unittest.TestCase):
+    """amendment-3 (post-seal-v1 ruling): three scorer defects found by
+    the attempt-4 pw3 triage and fixed under the Director ruling —
+    (1) isolation scan flagged the pw1 rehearsal fixture stores; (2)
+    deflation index collapsed same-id cards across trials; (3) pw3 read
+    the dedup control at the wrong preflight key. Each fix keeps its
+    detection power: negative cases assert the ORIGINAL violation faces
+    still fire on genuinely dirty trees (GateKeeper red lines)."""
+
+    # ---- fix 1: isolation scan scope (rehearsal/ excluded) -----------
+    def _iso_row(self) -> dict:
+        return {"world": "w0", "arm": "a", "family": "px_w0",
+                "unit": "px_w0_a_t01"}
+
+    def test_rehearsal_stores_no_longer_flagged_but_disclosed(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            for rel in ("rehearsal/b/w0/astrolabe",
+                        "rehearsal/b/w2/stratum",
+                        "b/w0/astrolabe", "b/w2/stratum"):
+                (tree / rel).mkdir(parents=True, exist_ok=True)
+            row = self._iso_row()
+            errs = m._svc_isolation_scan(tree, tree / "a" / "w0" / "t1",
+                                         row)
+            self.assertEqual(
+                [e for e in errs if "outside the B arm" in e], [],
+                "rehearsal fixture stores must not violate the live scan")
+            notes = row.get("_isolation_scope_notes")
+            self.assertTrue(notes and "rehearsal" in notes[0],
+                            "the scope narrowing is disclosed, never "
+                            "silent")
+
+    def test_live_store_outside_declared_roots_still_caught(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            (tree / "rehearsal" / "b" / "w0" / "astrolabe").mkdir(
+                parents=True, exist_ok=True)
+            (tree / "a" / "w0" / "astrolabe").mkdir(parents=True)
+            (tree / "work" / "astrolabe").mkdir(parents=True)
+            (tree / "b" / "w0" / "astrolabe").mkdir(parents=True)
+            row = self._iso_row()
+            errs = m._svc_isolation_scan(tree, tree / "a" / "w0" / "t1",
+                                         row)
+            hit = [e for e in errs if "outside the B arm" in e]
+            self.assertTrue(any("a/w0/astrolabe" in e for e in hit),
+                            "an A-arm store is still a hard violation")
+            self.assertTrue(any("work/astrolabe" in e for e in hit),
+                            "the astrolabe default root (missing "
+                            "--store) is still caught")
+            self.assertFalse(any("rehearsal" in e for e in hit))
+
+    # ---- fix 2: deflation index keyed by (trial_dir, exp_id) ---------
+    def _defl_cell(self, root: Path, arm: str, world: str, *,
+                   trial: str, cards: list[dict], rows: list[dict],
+                   append_registry: bool = False) -> None:
+        cdir = root / arm / world / trial / "cards"
+        cdir.mkdir(parents=True, exist_ok=True)
+        for c in cards:
+            (cdir / f"{c['exp_id']}.json").write_text(
+                json.dumps(c, sort_keys=True) + "\n", encoding="utf-8")
+        reg = root / arm / world / "registry.jsonl"
+        with reg.open("a" if append_registry else "w",
+                      encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, sort_keys=True) + "\n")
+
+    def test_same_id_cards_across_trials_are_not_contamination(self):
+        # attempt-4 live shape: E-0004 exists in t2 (fail/H-0006) and t5
+        # (verdict=None/H-0011); the registry settles the t2 verdict —
+        # an exp_id-only index shadowed it with the t5 card and misfired
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._defl_cell(root, "a", "w0", trial="t2", cards=[
+                {"exp_id": "E-0004", "hyp_id": "H-0006",
+                 "verdict": "fail"}], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0006"},
+                {"type": "experiment", "exp_id": "E-0004",
+                 "hyp_id": "H-0006", "verdict": "fail"}])
+            self._defl_cell(root, "a", "w0", trial="t5", cards=[
+                {"exp_id": "E-0004", "hyp_id": "H-0011",
+                 "verdict": None}], rows=[], append_registry=True)
+            report = m._svc_deflation_contamination(root)
+            self.assertTrue(report["clean"], report["violations"])
+
+    def test_true_cross_arm_leakage_still_caught(self):
+        # B settles on a hyp_id its registry never pre-registered —
+        # real same-world cross-arm leakage (the card also exists in B,
+        # so an exp_id-only "not sourced" miss cannot hide it)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._defl_cell(root, "a", "w2", trial="t1", cards=[
+                {"exp_id": "E-0001", "hyp_id": "H-0004",
+                 "verdict": "pass"}], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0004"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0004", "verdict": "pass"}])
+            self._defl_cell(root, "b", "w2", trial="t1", cards=[
+                {"exp_id": "E-0001", "hyp_id": "H-0010",
+                 "verdict": "pass"}], rows=[
+                {"type": "hypothesis", "hyp_id": "H-0010"},
+                {"type": "experiment", "exp_id": "E-0001",
+                 "hyp_id": "H-0004", "verdict": "pass"}])  # leaked row
+            report = m._svc_deflation_contamination(root)
+            self.assertFalse(report["clean"])
+            self.assertTrue(
+                any("b_w2" in v
+                    for v in report["violations"]), report["violations"])
+
+    def test_row_without_any_card_is_still_caught(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._defl_cell(root, "a", "w2", trial="t1", cards=[], rows=[
+                {"type": "experiment", "exp_id": "E-0009",
+                 "hyp_id": "H-0009", "verdict": "pass"}])
+            report = m._svc_deflation_contamination(root)
+            self.assertFalse(report["clean"])
+            self.assertTrue(any("a_w2" in v and "E-0009" in v
+                                for v in report["violations"]))
+
+    # ---- fix 3: pw3 reads the nested dedup control ------------------
+    def _criteria(self, preflight: dict) -> dict:
+        rows = [_svc_synth_row("a", "w0", 1, 1),
+                _svc_synth_row("b", "w0", 1, 2)]
+        summary = {"mode": "scripted", "rows": rows, "plan": [],
+                   "completed": {"a_w0": 1, "b_w0": 1, "a_w2": 0,
+                                 "b_w2": 0}, "governor": None}
+        purity = {"verdict": "clean", "units": [], "warnings": [],
+                  "verify_fail_trials": [], "distill_fail_trials": [],
+                  "transport_confounded_rounds": [],
+                  "deflation_cross_contamination":
+                      {"clean": True, "violations": []}}
+        with tempfile.TemporaryDirectory() as td:
+            return m._svc_aggregate_metrics(
+                Path(td), Path(td), summary, purity, 2, preflight,
+                m.round_transport_pairs(summary))
+
+    def test_dedup_control_read_from_nested_pw1_block(self):
+        criteria = self._criteria({"dedup_controls": {
+            "dedup_positive_control_hit": True,
+            "registered_negative_pass": True,
+            "taboo_join_clean": True}})
+        self.assertTrue(criteria["s_criteria"]
+                        ["dedup_positive_control_hit"],
+                        "a real pw1 pass must not read as False via "
+                        "the wrong key shape")
+
+    def test_dedup_control_override_key_still_accepted(self):
+        criteria = self._criteria(
+            {"dedup_positive_control_hit": True})
+        self.assertTrue(criteria["s_criteria"]
+                        ["dedup_positive_control_hit"])
+
+    def test_dedup_control_false_stays_false(self):
+        criteria = self._criteria({"dedup_controls": {
+            "dedup_positive_control_hit": False}})
+        self.assertFalse(criteria["s_criteria"]
+                         ["dedup_positive_control_hit"])
+        self.assertEqual(criteria["verdict"], "criteria_not_met",
+                         "the control is a HARD gate — a real failure "
+                         "must still fail the bench")
+
+
 if __name__ == "__main__":
     unittest.main()
