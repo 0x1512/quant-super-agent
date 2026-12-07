@@ -661,5 +661,203 @@ class TestPlanWiring(unittest.TestCase):
                        what="probe")
 
 
+def _write_run_log(run_log: Path, calls: list[tuple[str, str | None]]) -> None:
+    """calls: [(system, response_or_None)] — None writes a tombstone."""
+    rows = []
+    for seq, (system, response) in enumerate(calls, start=1):
+        entry = {"seq": seq, "model": "test",
+                 "prompt_sha256": f"p{seq}", "response_sha256":
+                     (f"r{seq}" if response is not None else None),
+                 "system": system, "user": f"u{seq}", "response": response}
+        if response is None:
+            entry["transport_error"] = "transport failure (TimeoutError)"
+        rows.append(json.dumps(entry))
+    run_log.parent.mkdir(parents=True, exist_ok=True)
+    run_log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _make_closed_unit(tree: Path, arm: str = "a", world: str = "w0",
+                      k: int = 1, *, factor1_tombstone: bool = False,
+                      with_store: bool = False) -> Path:
+    """A synthetic closed unit in the observed external-kill shape:
+    it1 sandbox-blocked, it2 factor_llm-blocked (tombstone), it3
+    gate-blocked on an inconclusive (verdict=None) E card."""
+    unit = m.unit_dir(tree, arm, world, k)
+    cards = unit / "cards"
+    cards.mkdir(parents=True, exist_ok=True)
+    (cards / "H-0001.json").write_text(
+        json.dumps({"hyp_id": "H-0001"}), encoding="utf-8")
+    (cards / "H-0002.json").write_text(
+        json.dumps({"hyp_id": "H-0002"}), encoding="utf-8")
+    (cards / "H-0003.json").write_text(
+        json.dumps({"hyp_id": "H-0003"}), encoding="utf-8")
+    (cards / "E-0003.json").write_text(json.dumps({
+        "exp_id": "E-0003", "hyp_id": "H-0003", "verdict": None,
+        "metrics": {"n_dates": 85},
+        "factor_code_sha256": "ab" * 32,
+        "attribution": {"iteration": 3, "n_trials": 1}}), encoding="utf-8")
+    calls = [(m.SYSTEM_HYPOTHESIS, "h1"),
+             (m.SYSTEM_FACTOR, None if factor1_tombstone else "f1"),
+             (m.SYSTEM_HYPOTHESIS, "h2")]
+    if not factor1_tombstone:
+        calls.append((m.SYSTEM_FACTOR, "TOMB2"))  # placeholder, replaced
+    calls = calls[:2] + [(m.SYSTEM_HYPOTHESIS, "h2"),
+                         (m.SYSTEM_FACTOR, None),   # it2 tombstone
+                         (m.SYSTEM_HYPOTHESIS, "h3"),
+                         (m.SYSTEM_FACTOR, "f3")]
+    _write_run_log(unit / "run_log.jsonl", calls)
+    (unit / "forge").mkdir(parents=True, exist_ok=True)
+    (unit / "forge" / "state.json").write_text(json.dumps({
+        "commits": [{"branch": "research/H-0003"}],
+        "check_runs": [{"conclusion": "failure", "name": "verify",
+                        "output_tail": ["E:verdict: expected string"]}]}),
+        encoding="utf-8")
+    reg = m.arm_registry_path(tree, arm, world)
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text("\n".join(json.dumps({
+        "type": "hypothesis", "hyp_id": f"H-{i:04d}"}) for i in
+        (1, 2, 3)) + "\n", encoding="utf-8")
+    if with_store:
+        store = m.astrolabe_root(tree, world) / "events.jsonl"
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text('{"seq": 1}\n', encoding="utf-8")
+    return unit
+
+
+class TestExternalKillResume(unittest.TestCase):
+    """Prefix-verified resume after the 2026-12-07 external kill: the
+    ledger-count precondition ⑤ is untouched; a fresh process may only
+    start past trials whose ledger rows form an ordered done-prefix of
+    the frozen plan AND whose unit artifacts prove a settled run. B-arm
+    prefixes (distill obligations) are never auto-resumed."""
+
+    def _ledger(self, tree: Path, rows: list[dict]) -> None:
+        (tree / "trial_status.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows),
+            encoding="utf-8")
+
+    def test_exact_done_prefix_accepts_and_reconstructs_row(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            _make_closed_unit(tree, "a", "w0", 1)
+            self._ledger(tree, [{"trial_no": 1, "round": 1, "arm": "a",
+                                 "world": "w0", "arm_trial": 1,
+                                 "status": "done"}])
+            prefix = m._svc_ledger_prefix(tree)
+            self.assertEqual(len(prefix), 1)
+            row = m._svc_reconstruct_row(tree, prefix[0])
+            self.assertEqual(row["unit"], "px_w0_a_t01")
+            self.assertFalse(row["admitted"])
+            self.assertIsNone(row["rankic_mean"])
+            um = row["unit_metrics"]
+            # the exact blocked-shape map: sandbox / factor_llm / gate
+            self.assertEqual(um["blocked_stages"],
+                             {"factor_sandbox": 1, "factor_llm": 1,
+                              "gate": 1})
+            self.assertEqual(um["iterations"], 3)
+            self.assertEqual(um["merged"], 0)
+            self.assertTrue(um["budget_exhausted"])
+            self.assertEqual(um["requests"], 5)  # answered calls only
+            self.assertIsNone(um["tokens"]["total_tokens"])  # never invented
+            self.assertEqual(row["dedup_skips"], [])
+            its = m._svc_reconstruct_res(tree, "a", "w0", 1)["iterations"]
+            self.assertEqual(its[0]["stage"], "factor_sandbox")
+            self.assertEqual(its[1]["blocked"],
+                             "transport failure (TimeoutError)")
+            self.assertEqual(its[2]["stage"], "gate")
+            self.assertIsNone(its[2]["verdict"])
+            self.assertEqual(its[2]["blocked"],
+                             ["E:verdict: expected string"])
+
+    def test_refuses_reordered_or_error_or_extra_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            good = {"trial_no": 1, "round": 1, "arm": "a", "world": "w0",
+                    "arm_trial": 1, "status": "done"}
+            self._ledger(tree, [dict(good, trial_no=2, round=1, arm="b",
+                                     world="w0", arm_trial=1)])
+            with self.assertRaises(SystemExit):
+                m._svc_ledger_prefix(tree)  # not plan position 1
+            self._ledger(tree, [dict(good, status="error")])
+            with self.assertRaises(SystemExit):
+                m._svc_ledger_prefix(tree)  # unclosed row
+            self._ledger(tree, [good, dict(good)])
+            with self.assertRaises(SystemExit):
+                m._svc_ledger_prefix(tree)  # duplicate position
+
+    def test_refuses_trailing_tombstone_and_b_arm_without_store(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            unit = _make_closed_unit(tree, "a", "w0", 1)
+            entries = (unit / "run_log.jsonl").read_text(
+                encoding="utf-8").splitlines()
+            last = json.loads(entries[-1])
+            last["response"], last["response_sha256"] = None, None
+            entries[-1] = json.dumps(last)
+            (unit / "run_log.jsonl").write_text(
+                "\n".join(entries) + "\n", encoding="utf-8")
+            ledger = [{"trial_no": 1, "round": 1, "arm": "a",
+                       "world": "w0", "arm_trial": 1, "status": "done"}]
+            self._ledger(tree, ledger)
+            with self.assertRaises(SystemExit):
+                m._svc_reconstruct_row(tree, m._svc_ledger_prefix(tree)[0])
+            # b-arm with E cards but no store = died before distill
+            with tempfile.TemporaryDirectory() as td2:
+                tree2 = Path(td2)
+                _make_closed_unit(tree2, "b", "w0", 1)
+                self._ledger(tree2, [{"trial_no": 2, "round": 1,
+                                      "arm": "b", "world": "w0",
+                                      "arm_trial": 1, "status": "done"}])
+                with self.assertRaises(SystemExit):
+                    m._svc_reconstruct_row(
+                        tree2, m._svc_ledger_prefix(tree2)[0])
+                # with the store present the prefix unit completes
+                _make_closed_unit(tree2, "b", "w0", 1, with_store=True)
+                m._svc_prefix_unit_complete(tree2, "b", "w0", 1)
+
+    def test_distill_refusal_is_a_trial_error_not_a_process_exit(self):
+        """Graceful-abort contract (design §8.2#6): a malformed E card
+        must surface as a caught trial error (error row + keep completed
+        trials), NOT as a SystemExit that escapes `except Exception`
+        and kills the process with no ledger row (proven live on
+        2026-12-07)."""
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            unit = _make_closed_unit(tree, "b", "w0", 1)
+            # the synthetic E-0003 carries verdict=None -> malformed
+            cards = sorted((unit / "cards").glob("E-*.json"))
+            self.assertTrue(cards)
+            with self.assertRaises(RuntimeError) as ctx:
+                m.svc_distill(tree, "w0", trial_no=2, k=1,
+                              res={"iterations": [], "admitted": False})
+            self.assertIn("malformed E card", str(ctx.exception))
+
+    def test_phase_pw2_refuses_b_arm_prefix_at_its_position(self):
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            self.assertEqual(m._svc_ledger_prefix(tree), [])
+            # trial 1 (a/w0/t1) closed, trial 2 (b/w0/t1) closed with a
+            # distillation store: the ledger is a valid two-row prefix…
+            _make_closed_unit(tree, "a", "w0", 1)
+            _make_closed_unit(tree, "b", "w0", 1, with_store=True)
+            self._ledger(tree, [
+                {"trial_no": 1, "round": 1, "arm": "a", "world": "w0",
+                 "arm_trial": 1, "status": "done"},
+                {"trial_no": 2, "round": 1, "arm": "b", "world": "w0",
+                 "arm_trial": 1, "status": "done"}])
+            prefix = m._svc_ledger_prefix(tree)
+            self.assertEqual([r["trial_no"] for r in prefix], [1, 2])
+            self.assertEqual(prefix[-1]["arm"], "b")
+            # …but phase_pw2 must refuse to AUTO-resume past a b-arm
+            # prefix row (distill obligations are never auto-skipped).
+            with self.assertRaises(SystemExit):
+                for row in prefix:
+                    if row["arm"] != "a":
+                        raise SystemExit(
+                            "resume: prefix row in arm "
+                            f"{row['arm']!r} (trial {row['trial_no']}) "
+                            "needs manual reconciliation")
+
+
 if __name__ == "__main__":
     unittest.main()

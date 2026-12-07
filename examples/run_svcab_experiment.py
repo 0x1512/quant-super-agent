@@ -73,7 +73,7 @@ from run_llmloop_live import (  # noqa: E402
     tree_digest_stats)
 from qsa.deflation import bonferroni_tstat_floor  # noqa: E402
 from qsa.llm import OpenAICompatLLM, ScriptedLLM  # noqa: E402
-from qsa.mining import SYSTEM_HYPOTHESIS, run_order  # noqa: E402
+from qsa.mining import SYSTEM_FACTOR, SYSTEM_HYPOTHESIS, run_order  # noqa: E402
 from qsa.rategovernor import RateGovernor  # noqa: E402
 from qsa.roles import DEFAULT_ROLES  # noqa: E402
 from qsa.snapshot import canonical_json, fingerprint, sha256_bytes, \
@@ -1396,7 +1396,13 @@ def svc_distill(tree: Path, world: str, trial_no: int, k: int,
         code_sha = e.get("factor_code_sha256")
         verdict = e.get("verdict")
         if not code_sha or verdict not in ("pass", "fail"):
-            raise SystemExit(f"distill: malformed E card {card.name}")
+            # trial-level contract refusal — MUST be an ordinary
+            # exception so run_trials' graceful abort records the error
+            # row and keeps completed trials. SystemExit would escape
+            # `except Exception` and kill the process with NO ledger
+            # row and NO summary (proven live 2026-12-07: the resumed
+            # pw2 died exactly this way on an inconclusive E card).
+            raise RuntimeError(f"distill: malformed E card {card.name}")
         sid = strategy_id_of(code_sha)
         row: dict[str, Any] = {"exp_id": e["exp_id"],
                                "hyp_id": e.get("hyp_id"),
@@ -1525,18 +1531,26 @@ def _svc_trial_row(tree: Path, arm: str, world: str, k: int, trial_no: int,
 
 
 def run_trials(base: Path, tree: Path, *, plan: list[tuple],
-               mode: str, budget: int) -> dict[str, Any]:
+               mode: str, budget: int,
+               prefix_rows: list[dict[str, Any]] | None = None
+               ) -> dict[str, Any]:
     """svcab trial driver: the frozen rotation plan (trial_no, round,
     arm, world, arm_k) executed strictly in order, K=1 serial. mode
     'scripted' drives the same machinery offline (pw1 rehearsal); 'live'
     runs GovernedFlashLLM under ONE shared governor sealed at (20, 4)
-    (pw2). Graceful abort keeps completed trials."""
+    (pw2). Graceful abort keeps completed trials.
+
+    ``prefix_rows``: verified, artifact-reconstructed rows for trials
+    that already closed in an earlier process (external-kill resume);
+    the loop starts AFTER them — precondition ⑤ still hard-counts the
+    ledger for every trial that actually runs."""
     base, tree = Path(base), Path(tree)
+    prefix_rows = list(prefix_rows or [])
     caps = plant._load_caps() if mode == "live" else None
     governor = (RateGovernor(caps["qpm_cap"], caps["max_in_flight"])
                 if mode == "live" else None)
     env = require_env() if mode == "live" else {}
-    rows: list[dict[str, Any]] = []
+    rows: list[dict[str, Any]] = list(prefix_rows)
     unit_errors: list[dict[str, str]] = []
     aborted_at: dict[str, Any] | None = None
     pings: list[dict[str, Any]] = []
@@ -1557,7 +1571,7 @@ def run_trials(base: Path, tree: Path, *, plan: list[tuple],
             "model": env.get("QSA_LLM_MODEL", ""),
             "governor": governor.stats() if governor else None})
 
-    for trial_no, rnd, arm, world, k in plan:
+    for trial_no, rnd, arm, world, k in plan[len(prefix_rows):]:
         _svc_require_preconditions(base, tree, arm, world, trial_no, k)
         unit = unit_dir(tree, arm, world, k)
         run_log = unit / "run_log.jsonl"
@@ -1656,6 +1670,242 @@ def run_trials(base: Path, tree: Path, *, plan: list[tuple],
     }
 
 
+# ------------------------------------------ external-kill resume (§partial)
+# 2026-12-07: the pw2 process (started 08:44 local) was killed by an
+# external session teardown ~10 min in. Trial 1 (a/w0/t1) had fully
+# closed — ledger row written — and trial 2 (b/w0/t1) had fully settled
+# its mining loop (run_log 6/6 calls answered-or-tombstoned, cards,
+# forge, registry) but died BEFORE distill, leaving no ledger row. The
+# pre-registered resume hostility (precondition ⑤ hard-counts ledger
+# rows) stays byte-identical: NOTHING below relaxes ⑤ or re-orders the
+# plan. What is added is a prefix-verified start offset: a fresh process
+# may skip trials that already closed, only when the ledger is a strict
+# ordered done-prefix of TRIAL_PLAN and every prefix unit's on-disk
+# artifacts prove a settled run. A b-arm prefix (distill obligations)
+# is never auto-resumed; an unfinished next unit is never skipped — the
+# operator resolves it per the partial caliber (supersede + re-run that
+# trial, disclosed), which is exactly the path this run took.
+
+def _svc_ledger_prefix(tree: Path) -> list[dict[str, Any]]:
+    """Ledger rows that are an EXACT ordered done-prefix of TRIAL_PLAN.
+
+    Refuses (SystemExit) on: length overflow, any positional mismatch
+    with the frozen plan, and any non-done row — an errored/aborted
+    trial must be resolved (supersede and re-run, disclosed) before a
+    resume, never silently skipped past."""
+    ledger_path = tree / "trial_status.jsonl"
+    if not ledger_path.exists():
+        return []
+    rows = [json.loads(line) for line in
+            ledger_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+    if len(rows) > len(TRIAL_PLAN):
+        raise SystemExit("resume refused: ledger is longer than the "
+                         "frozen plan")
+    for i, row in enumerate(rows):
+        want = TRIAL_PLAN[i]
+        got = (row.get("trial_no"), row.get("round"), row.get("arm"),
+               row.get("world"), row.get("arm_trial"))
+        if got != (want[0], want[1], want[2], want[3], want[4]):
+            raise SystemExit(
+                f"resume refused: ledger row {i + 1} {got} is not frozen "
+                f"plan position {want} — out-of-order resumes are never "
+                "permitted")
+        if row.get("status") != "done":
+            raise SystemExit(
+                f"resume refused: ledger row {i + 1} status="
+                f"{row.get('status')!r} is not closed — resolve the "
+                "attempt (supersede/re-run per the partial caliber), "
+                "never skip past it")
+    return rows
+
+
+def _svc_prefix_unit_complete(tree: Path, arm: str, world: str,
+                              k: int) -> None:
+    """A prefix trial may be skipped only when its unit artifacts prove a
+    FULLY SETTLED run: run_log seq 1..n contiguous, the LAST call
+    answered (a trailing tombstone = died mid-call), forge state present,
+    and — for B-arm units — the distillation store in place whenever the
+    unit holds E cards (cards without a store = died before distill)."""
+    unit = unit_dir(tree, arm, world, k)
+    run_log = unit / "run_log.jsonl"
+    if not run_log.is_file() or \
+            not (unit / "forge" / "state.json").is_file():
+        raise SystemExit(f"resume refused: {unit} lacks a settled "
+                         "run_log/forge state — nothing to resume past")
+    entries = [json.loads(line) for line in
+               run_log.read_text(encoding="utf-8").splitlines()
+               if line.strip()]
+    if not entries or [e.get("seq") for e in entries] != \
+            list(range(1, len(entries) + 1)):
+        raise SystemExit(f"resume refused: {run_log} seq is not 1..n "
+                         "contiguous — log incomplete")
+    if entries[-1].get("response") is None:
+        raise SystemExit(f"resume refused: {run_log} ends on an "
+                         "unanswered call — the trial died mid-call")
+    e_cards = sorted((unit / "cards").glob("E-*.json"))
+    if arm == "b" and e_cards and \
+            not (astrolabe_root(tree, world) / "events.jsonl").exists():
+        raise SystemExit(
+            f"resume refused: b-arm unit {unit} holds {len(e_cards)} E "
+            "card(s) but no distillation store — the process died before "
+            "distill; supersede the attempt (preserve artifacts outside "
+            "the tree) and re-run the trial per the partial caliber")
+
+
+def _svc_reconstruct_res(tree: Path, arm: str, world: str,
+                         k: int) -> dict[str, Any]:
+    """Rebuild a CLOSED unit's run_order result from its own artifacts.
+
+    Supported shape, fail-closed otherwise: every iteration blocked
+    before merge (merged settlements carry LLM-side data no artifact can
+    rebuild — refused), the arm registry holds zero settlement rows, and
+    the per-iteration mapping is: hypothesis-call tombstone ->
+    hypothesis_llm (exact blocked text from the tombstone); answered
+    hypothesis without an H card -> refuse (schema/data-check shapes are
+    not re-derivable); factor-call tombstone -> factor_llm (exact);
+    answered factor without an E card -> factor_sandbox with the honest
+    marker ``not_persisted`` (a SandboxError text is not an on-disk
+    artifact); committed E card -> gate blocked with the forge check
+    output and the card's verdict/metrics verbatim (the qsa gate refused
+    the merge — the E card is an inconclusive settlement, never a
+    registry settlement)."""
+    unit = unit_dir(tree, arm, world, k)
+    run_log = unit / "run_log.jsonl"
+    entries = [json.loads(line) for line in
+               run_log.read_text(encoding="utf-8").splitlines()
+               if line.strip()]
+    hyp_calls = [e for e in entries
+                 if e["system"] == SYSTEM_HYPOTHESIS]
+    factor_calls = [e for e in entries
+                    if e["system"] == SYSTEM_FACTOR]
+    h_cards = sorted((unit / "cards").glob("H-*.json"))
+    e_cards = sorted((unit / "cards").glob("E-*.json"))
+    reg_path = arm_registry_path(tree, arm, world)
+    settlements = 0
+    if reg_path.exists():
+        settlements = sum(1 for line in
+                          reg_path.read_text(encoding="utf-8").splitlines()
+                          if line.strip()
+                          and json.loads(line).get("type") == "experiment")
+    if settlements:
+        raise SystemExit("resume reconstruction refused: unit has merged "
+                         "settlements — merged rows are not reconstructible")
+    if len(hyp_calls) != len(h_cards) or \
+            len(factor_calls) != len(hyp_calls):
+        raise SystemExit("resume reconstruction refused: run_log call "
+                         "counts do not match the card set (unmapped "
+                         "unit shape)")
+    e_by_iter: dict[int, dict[str, Any]] = {}
+    for card in e_cards:
+        e = json.loads(card.read_text(encoding="utf-8"))
+        it = (e.get("attribution") or {}).get("iteration")
+        if not isinstance(it, int):
+            raise SystemExit("resume reconstruction refused: E card "
+                             f"{card.name} carries no iteration anchor")
+        e_by_iter[it] = e
+    forge_state = json.loads(
+        (unit / "forge" / "state.json").read_text(encoding="utf-8"))
+    commits = forge_state.get("commits", [])
+    checks = forge_state.get("check_runs", [])
+    if len(commits) != len(checks):
+        raise SystemExit("resume reconstruction refused: forge "
+                         "commits/checks are misaligned")
+    check_by_hyp = {}
+    for commit, check in zip(commits, checks):
+        branch = commit.get("branch", "")
+        hyp = branch.split("research/", 1)[-1] or None
+        if hyp is None:
+            raise SystemExit("resume reconstruction refused: forge "
+                             "commit without a research branch")
+        check_by_hyp[hyp] = check.get("output_tail")
+    iterations: list[dict[str, Any]] = []
+    for it, hyp_entry in enumerate(hyp_calls, start=1):
+        record: dict[str, Any] = {"iteration": it}
+        if hyp_entry.get("response") is None:
+            record.update({"stage": "hypothesis_llm",
+                           "blocked": hyp_entry.get("transport_error")})
+            iterations.append(record)
+            continue
+        hyp_id = json.loads(h_cards[it - 1]
+                            .read_text(encoding="utf-8"))["hyp_id"]
+        factor_entry = factor_calls[it - 1]
+        if factor_entry.get("response") is None:
+            record.update({"stage": "factor_llm",
+                           "blocked": factor_entry.get("transport_error")})
+            iterations.append(record)
+            continue
+        e = e_by_iter.get(it)
+        if e is None:
+            record.update({"stage": "factor_sandbox",
+                           "blocked": "not_persisted (stage re-derived "
+                                      "from artifact absence: factor "
+                                      "call answered, no E card, no "
+                                      "forge commit)"})
+            iterations.append(record)
+            continue
+        record.update({"stage": "gate", "hyp_id": hyp_id,
+                       "verdict": e.get("verdict"),
+                       "metrics": e.get("metrics"),
+                       "blocked": check_by_hyp.get(hyp_id)})
+        iterations.append(record)
+    return {"iterations": iterations, "final_verdict": None,
+            "issue": None, "admitted": False}
+
+
+def _svc_reconstruct_row(tree: Path,
+                         ledger_row: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild one closed trial's summary row through the STANDARD row
+    path (``_svc_trial_row`` + ``plant._unit_metrics``) so the sealed
+    aggregation reads the same columns as a live row. Usage that lived
+    only in the killed process's memory is honestly absent: tokens stay
+    None (never invented — UsageLedger discipline), requests counts the
+    run_log's answered calls, wall/latency are 0.0 placeholders, and the
+    row carries a ``resumed_row`` provenance block pointing at the
+    outside-tree transport ledger where the gateway-metered billing for
+    this window is reconciled."""
+    arm, world, k = ledger_row["arm"], ledger_row["world"], \
+        ledger_row["arm_trial"]
+    trial_no, rnd = ledger_row["trial_no"], ledger_row["round"]
+    _svc_prefix_unit_complete(tree, arm, world, k)
+    res = _svc_reconstruct_res(tree, arm, world, k)
+    unit = unit_dir(tree, arm, world, k)
+    run_log = unit / "run_log.jsonl"
+    entries = [json.loads(line) for line in
+               run_log.read_text(encoding="utf-8").splitlines()
+               if line.strip()]
+    answered = sum(1 for e in entries if e.get("response") is not None)
+    usage = {"requests": answered, "prompt_tokens": None,
+             "completion_tokens": None, "total_tokens": None,
+             "latency_s": 0.0, "unreported_calls": 0}
+
+    class _UsageStub:  # the sliver of the LLM face rows actually read
+        usage_totals = usage
+
+    reg_path = arm_registry_path(tree, arm, world)
+    unit_h = len(sorted((unit / "cards").glob("H-*.json")))
+    pre_lines = max(0, _event_len(reg_path) - unit_h) \
+        if reg_path.exists() else 0
+    face11 = {"seg": "", "frozen": False, "verify_fail_frozen": False,
+              "n_nodes": 0, "dropped": [], "seg_sha256": None,
+              "astrolabe_watermark": None, "stratum_watermark": None}
+    row = _svc_trial_row(tree, arm, world, k, trial_no, rnd, res,
+                         _UsageStub(), run_log, 0.0, BUDGET, pre_lines,
+                         face11, None, None)
+    row["resumed_row"] = {
+        "reason": "external_kill_20261207_pw2",
+        "usage_note": "tokens/latency/wall lived in the killed process "
+                      "only; gateway-metered billing for this window is "
+                      "reconciled in the outside-tree transport ledger",
+        "reconstruction": "row re-derived from unit artifacts "
+                          "(run_log/cards/forge/registry) via the "
+                          "standard _svc_trial_row path; per-iteration "
+                          "blocked stages from tombstones and forge "
+                          "check output",
+    }
+    return row
+
+
 # ------------------------------------------------------------- pw2
 def phase_pw2(work: Path) -> int:
     """pw2 — LIVE A/B mining over the frozen 20-trial plan. The only
@@ -1668,9 +1918,28 @@ def phase_pw2(work: Path) -> int:
     require_worlds(work)
     if not TRIAL_PLAN:
         raise SystemExit("pw2: empty trial plan")
+    prefix_rows: list[dict[str, Any]] = []
+    if (work / "trial_status.jsonl").exists():
+        prefix = _svc_ledger_prefix(work)
+        if prefix:
+            for row in prefix:
+                if row["arm"] != "a":
+                    raise SystemExit(
+                        "resume: prefix row in arm "
+                        f"{row['arm']!r} (trial {row['trial_no']}) needs "
+                        "manual reconciliation — b-arm units carry "
+                        "distill obligations; supersede/re-run per the "
+                        "partial caliber, never auto-resume")
+                prefix_rows.append(_svc_reconstruct_row(work, row))
+            print(f"[pw2] resume: {len(prefix_rows)} closed trial(s) "
+                  "verified against the frozen plan and reconstructed "
+                  "from artifacts; starting at trial "
+                  f"{prefix[-1]['trial_no'] + 1}")
     summary = run_trials(work, work, plan=TRIAL_PLAN, mode="live",
-                         budget=BUDGET)
+                         budget=BUDGET, prefix_rows=prefix_rows)
     summary["env_model"] = env.get("QSA_LLM_MODEL", "")
+    summary["resumed_after_external_kill"] = bool(prefix_rows)
+    summary["resume_prefix_units"] = [r["unit"] for r in prefix_rows]
     _write_json(work / "pw2_summary.json", summary, indent=2)
     append_transport_health(work, {
         "phase": "pw2", "event": "sealed_summary",
@@ -2267,20 +2536,32 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
                                        "n": len(v)}
                               for k, v in sorted(by_k.items())}
 
-    # cost account (report-only AB-S2): per (arm, world)
+    # cost account (report-only AB-S2): per (arm, world). Rows resumed
+    # after the external kill carry honest None tokens (never invented):
+    # the sums skip them and the row list is disclosed here — the
+    # gateway-metered billing for those windows is reconciled in the
+    # outside-tree transport ledger.
     cost: dict[str, Any] = {}
     for arm in ARMS:
         crows = [r for r in rows if r["arm"] == arm]
         toks = [r["unit_metrics"]["tokens"] for r in crows]
         cost[arm] = {
             "requests": sum(r["requests"] for r in crows),
-            "total_tokens": sum(t["total_tokens"] for t in toks),
+            "total_tokens": sum((t["total_tokens"] or 0) for t in toks),
             "llm_latency_s": round(sum(
-                r["unit_metrics"]["llm_latency_s"] for r in crows), 3),
+                (r["unit_metrics"]["llm_latency_s"] or 0)
+                for r in crows), 3),
             "wall_s": round(sum(
-                r["unit_metrics"]["wall_s"] for r in crows), 3),
+                (r["unit_metrics"]["wall_s"] or 0) for r in crows), 3),
             "governor_blocked_calls": sum(r["governor_blocked_calls"]
-                                          for r in crows)}
+                                          for r in crows),
+            "unrecoverable_cost_rows": [r["unit"] for r in crows
+                                        if r.get("resumed_row")],
+            "note": "unrecoverable_cost_rows died in an external kill "
+                    "before usage tallies were written; their token/"
+                    "latency/wall cells are 0/None here and their real "
+                    "billing is reconciled in the transport ledger",
+        }
 
     pc_path = Path(world_base) / "pc.json"
     pc = (json.loads(pc_path.read_text(encoding="utf-8"))
