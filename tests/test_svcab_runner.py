@@ -1158,6 +1158,19 @@ class TestAmendment2Attribution(unittest.TestCase):
         if not seal["head_commit"]:
             self.skipTest("no git HEAD on this machine")
         for face, pin in m.CODE_ANCHORS.items():
+            # shallow/trimmed checkouts do not carry the pinned commit at
+            # all: merge-base would exit 128 there, which is "object
+            # absent", NOT a ancestry verdict — skip honestly instead of
+            # failing on a checkout that cannot verify (CI fetches full
+            # history precisely so this probe RUNS there)
+            present = subprocess.run(
+                ["git", "cat-file", "-e", f"{pin}^{{commit}}"],
+                cwd=_ROOT, capture_output=True, text=True)
+            if present.returncode != 0:
+                self.skipTest(
+                    f"{face} anchor {pin} is not present in this "
+                    "checkout (shallow/trimmed clone) — ancestry is "
+                    "unverifiable here, not refuted")
             probe = subprocess.run(
                 ["git", "merge-base", "--is-ancestor", pin, "HEAD"],
                 cwd=_ROOT, capture_output=True, text=True)

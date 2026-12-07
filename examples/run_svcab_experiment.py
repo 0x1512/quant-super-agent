@@ -2920,12 +2920,13 @@ def _design_card_seal(root: Path) -> dict[str, Any]:
     """B2 (v1.3-amendment-2): the governing design card's canonical path
     plus its sha256 — the card path alone cannot attribute a seal to the
     exact card revision it ran under. Resolution order: QSA_DESIGN_CARD
-    env override, repo-relative, then the team-blackboard sibling layout;
-    unreachable ⇒ an honest null (attribution metadata, never a gate)."""
+    env override, then repo-relative; unreachable ⇒ an honest null
+    (attribution metadata, never a gate). No machine-specific layout
+    knowledge in the public source (public-repo hygiene gate): a sealing
+    machine whose card lives elsewhere pins it via the env override."""
     candidates = [Path(os.environ["QSA_DESIGN_CARD"])
                   if os.environ.get("QSA_DESIGN_CARD") else None,
-                  root / DESIGN_CARD,
-                  root.parent / "DSA_QiYUAN2" / DESIGN_CARD]
+                  root / DESIGN_CARD]
     for cand in candidates:
         if cand is not None and cand.is_file():
             return {"path": DESIGN_CARD, "resolved": str(cand),
