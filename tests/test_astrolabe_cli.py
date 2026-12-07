@@ -201,6 +201,147 @@ class TestCiteNormalization(CliCase):
         self.assertIn("fix:", proc.stderr)
 
 
+class TestZeroKnowledgeIngestSkip(unittest.TestCase):
+    """Gap-fix S-01 (2026-12-07), end-to-end over the real subprocess
+    CLI: a directory glob (the runner's ``[EH]-*.json`` shape) may carry
+    verdict=None zero-knowledge cards next to real ones (the runner's
+    v1.3-amendment-1 disposition writes exactly these). The ingest must
+    SKIP the claim-less cards (counted) and register the rest — a whole
+    batch refusal over a card that claims nothing was the S-01 gap that
+    mis-accounted service health as distill_fail. Narrow by contract:
+    cards that DO claim a verdict keep the full gate."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.work = Path(self.dir.name)
+        self.cards = self.work / "cards"
+        self.cards.mkdir()
+        self.store = str(self.work / "store")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write_card(self, name: str, card: dict) -> Path:
+        path = self.cards / name
+        path.write_text(json.dumps(card, sort_keys=True) + "\n",
+                        encoding="utf-8")
+        return path
+
+    def run_cli(self, args, expect_code=0):
+        env = {**os.environ, "PYTHONPATH": str(ROOT)}
+        proc = subprocess.run([sys.executable, "-m", "astrolabe", *args],
+                              capture_output=True, text=True,
+                              encoding="utf-8", env=env)
+        if expect_code is not None:
+            self.assertEqual(
+                proc.returncode, expect_code,
+                f"args={args}\nstdout={proc.stdout!r}\n"
+                f"stderr={proc.stderr!r}")
+        return proc
+
+    def ingest_cards(self, expect_code=0):
+        return self.run_cli(["--team", "zc", "--actor", "gap-fixer",
+                             "--store", self.store, "ingest",
+                             "--source-glob", str(self.cards / "*.json")],
+                            expect_code=expect_code)
+
+    HYP = {"schema": "hypothesis", "hyp_id": "H-7001", "mechanism": "m",
+           "falsifiable_condition": "f"}
+
+    @staticmethod
+    def claimed(exp_id: str, hyp_id: str, verdict: str) -> dict:
+        return {"schema": "experiment_result", "exp_id": exp_id,
+                "hyp_id": hyp_id, "verdict": verdict,
+                "metrics": {"n_dates": 5},
+                "snapshot_sha256": "ab" * 32,
+                "settled_at": "2024-05-06",
+                "window": "20240102:20240506"}
+
+    def test_mixed_directory_ingests_real_cards_and_skips_none(self):
+        """(a) None card + real cards in one globbed directory: the None
+        card is skipped (counted), the real cards register normally."""
+        self.write_card("H-7001.json", self.HYP)
+        self.write_card("E-7001.json", self.claimed("E-7001", "H-7001",
+                                                    "pass"))
+        self.write_card("E-7002.json", self.claimed("E-7002", "H-7001",
+                                                    "fail"))
+        self.write_card("E-7003.json",
+                        {"schema": "experiment_result", "exp_id": "E-7003",
+                         "hyp_id": "H-7001", "verdict": None})
+        out = json.loads(self.ingest_cards().stdout)
+        self.assertEqual(out["assets_registered"], 3)  # hyp+conclusion+taboo
+        self.assertEqual(out["edges_registered"], 1)   # the taboo edge
+        self.assertEqual(out["skipped_entries"], 1)    # the None card only
+        # the real knowledge is all there: the taboo is active and the
+        # zero-knowledge id registered NOTHING
+        hits = json.loads(self.run_cli(
+            ["--team", "zc", "--store", self.store, "search",
+             "--type", "taboo"]).stdout)
+        self.assertEqual([h["id"] for h in hits["hits"]], ["E-7002"])
+        missing = json.loads(self.run_cli(
+            ["--team", "zc", "--store", self.store, "search",
+             "--query", "E-7003"]).stdout)
+        self.assertEqual(missing["hit_count"], 0)
+        self.assertEqual(json.loads(self.run_cli(
+            ["--store", self.store, "verify"]).stdout)["status"], "GREEN")
+
+    def test_none_only_directory_is_an_empty_non_error_ingest(self):
+        """(b) a directory of ONLY zero-knowledge cards: nothing
+        registers, nothing is refused — exit 0 with an empty face. No
+        events means no store root is even created; the verify gate on
+        that absent root is the honest not-applicable refusal (the
+        runner reads exactly this shape)."""
+        self.write_card("E-8001.json",
+                        {"schema": "experiment_result", "exp_id": "E-8001",
+                         "hyp_id": "H-8001", "verdict": None})
+        proc = self.ingest_cards()
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["assets_registered"], 0)
+        self.assertEqual(out["events_appended"], 0)
+        self.assertIsNone(out["seq_range"])
+        self.assertEqual(out["skipped_entries"], 1)
+        self.assertFalse(Path(self.store).exists(),
+                         "an empty ingest must not materialize a store")
+        proc = self.run_cli(["--store", self.store, "verify"],
+                            expect_code=1)
+        self.assertIn("nothing to verify", proc.stderr)
+
+    def test_verdict_claiming_cards_are_still_refused(self):
+        """(c) no relaxation rides along with the skip: a card that
+        claims pass WITHOUT its measured values, and an
+        out-of-vocabulary verdict, both stay mechanism refusals
+        (exit 2, what+how on stderr) — and the refusal is all-or-nothing
+        (the store gains no events)."""
+        self.write_card("E-9001.json", dict(
+            self.claimed("E-9001", "H-9001", "pass"), metrics={}))
+        self.write_card("E-9002.json", dict(
+            self.claimed("E-9002", "H-9002", "maybe")))
+        proc = self.ingest_cards(expect_code=2)
+        self.assertIn("metrics", proc.stderr)
+        self.assertIn("fix:", proc.stderr)
+        # all-or-nothing: the refusal left NO store behind — nothing was
+        # ever appended, so the root was never created
+        self.assertFalse(Path(self.store).exists(),
+                         "a refused ingest must not materialize a store")
+
+    def test_skip_pins_nothing_so_a_later_settlement_ingests_fresh(self):
+        """The zero-knowledge skip must NOT pin the file: when the same
+        source later settles a verdict, the fresh content registers —
+        no 'changed underneath us' refusal from the skipped read."""
+        card_path = self.write_card(
+            "E-8002.json",
+            {"schema": "experiment_result", "exp_id": "E-8002",
+             "hyp_id": "H-8002", "verdict": None})
+        out = json.loads(self.ingest_cards().stdout)
+        self.assertEqual(out["assets_registered"], 0)
+        card_path.write_text(json.dumps(
+            self.claimed("E-8002", "H-8002", "fail"),
+            sort_keys=True) + "\n", encoding="utf-8")
+        out = json.loads(self.ingest_cards().stdout)
+        self.assertEqual(out["assets_registered"], 1)
+        self.assertEqual(out["skipped_entries"], 0)
+
+
 class TestDemo(unittest.TestCase):
     def run_demo(self, *args):
         env = {**os.environ, "PYTHONPATH": str(ROOT)}
@@ -290,10 +431,19 @@ class TestDemo(unittest.TestCase):
         sys.argv = ["run_astrolabe_demo.py"]
         demo.run_cli = boom
         try:
-            with contextlib.redirect_stderr(io.StringIO()) as err:
+            # capture BOTH faces: the demo runs in-process here, so its
+            # stdout narration must be captured like its stderr — an
+            # uncaptured face leaks straight into the test runner's own
+            # stdout (observed live under `unittest discover`).
+            with contextlib.redirect_stderr(io.StringIO()) as err, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
                 with self.assertRaises(RuntimeError):
                     demo.main()
             self.assertIn("kept for inspection", err.getvalue())
+            # the capture is not blind silencing: the narration marker
+            # must be IN the captured face, proving the demo still emits
+            # its stdout step line before the failure
+            self.assertIn("[step]", out.getvalue())
             kept = list(Path(sandbox.name).glob("astrolabe-demo-*"))
         finally:
             demo.run_cli = original

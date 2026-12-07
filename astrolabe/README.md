@@ -46,6 +46,7 @@ as is a caliber on a number-free asset.
 | experiment card, `verdict: pass` | `conclusion` |
 | experiment card, `verdict: fail` | `taboo` + a `contradicts` edge to its hypothesis |
 | experiment card, `verdict: inconclusive` | skipped (counted, never guessed) |
+| experiment card, `verdict` absent or null | skipped (counted; zero-knowledge — no settlement conclusion, no knowledge claim; not a pin) |
 | order create row with `params.settle_if` | `constraint` (`<order>:settle`) |
 | order create row with `params.metric` | `goal` (`<order>:goal`) |
 | anything else | skipped (counted) |

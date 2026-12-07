@@ -19,6 +19,12 @@ asserted by the test fixtures:
                                                         edge to the
                                                         hypothesis asset
     experiment card  (verdict == "inconclusive")       -> skipped
+    experiment card  (verdict absent or null)          -> skipped
+                                                        (zero-knowledge:
+                                                        no settlement
+                                                        conclusion exists,
+                                                        so no knowledge
+                                                        claim is made)
     order row (type == "create", params.settle_if)     -> constraint
     order row (type == "create", params.metric)        -> goal
     order row (type == "transition")                   -> skipped
@@ -335,6 +341,20 @@ def distill_card(card: Any) -> tuple[dict, list[dict]] | None:
         card_id = normalize_id(card.get("exp_id"), what="exp_id")
         hyp_id = normalize_id(card.get("hyp_id"), what="card hyp_id")
         verdict = card.get("verdict")
+        if verdict is None:
+            # zero-knowledge disposition (gap-fix S-01, 2026-12-07,
+            # aligned with the runner's v1.3-amendment-1 landing):
+            # verdict absent or null means NO settlement conclusion
+            # exists, so the card makes no knowledge claim and the
+            # mapping skips it (counted by the caller) — a directory
+            # glob may carry such cards alongside real ones and the
+            # ingest must not refuse the batch over them. Skipping is
+            # NOT a pin: the file stays unpinned, so a later rewrite
+            # that settles a verdict ingests fresh. This is a NARROW
+            # carve-out only — every card that DOES claim a verdict is
+            # still held to the full contract below (vocabulary,
+            # metrics, snapshot): nothing else is relaxed.
+            return None
         if verdict == "inconclusive":
             return None
         if verdict not in ("pass", "fail"):

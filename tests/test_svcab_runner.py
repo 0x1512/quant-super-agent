@@ -1041,6 +1041,78 @@ class TestInconclusiveSkipWithReason(unittest.TestCase):
             self.assertEqual(out["n_inconclusive"], 1)
             self.assertFalse(out["distill_fail"])
 
+    def test_ingest_skip_account_disjoint_from_distill_ledger(self):
+        """S-01 integration (2026-12-07): the REAL astrolabe face (no
+        mock on the ingest bridge) over the live ``[EH]-*.json`` glob
+        shape. The fail card's taboo ingest now SUCCEEDS alongside a
+        zero-knowledge card (the CLI skips claim-less cards, counted in
+        its own ``skipped_entries``), and the two accounts stay
+        disjoint: the None exp_id lives ONLY in the amendment-1
+        inconclusive ledger — never a distill error, never a graph
+        asset — and the CLI's skip count never leaks into
+        distill_fail."""
+        hyp_card = {"schema": "hypothesis", "hyp_id": "H-0002"}
+        fail_card = {"schema": "experiment_result", "exp_id": "E-0002",
+                     "hyp_id": "H-0002", "verdict": "fail",
+                     "factor_code_sha256": "bb" * 32,
+                     "metrics": {"n_dates": 10},
+                     "snapshot_sha256": "ab" * 32,
+                     "settled_at": "2024-05-06",
+                     "window": "20240102:20240506"}
+        with tempfile.TemporaryDirectory() as td:
+            tree = Path(td)
+            cdir = tree / "b" / "w0" / "t1" / "cards"
+            cdir.mkdir(parents=True)
+            for name, card in (("H-0002.json", hyp_card),
+                               ("E-0002.json", fail_card),
+                               ("E-0003.json", dict(self.INCONCLUSIVE_CARD))):
+                (cdir / name).write_text(
+                    json.dumps(card, sort_keys=True) + "\n",
+                    encoding="utf-8")
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: None), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: None), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1,
+                                    {"iterations": [], "admitted": False})
+            # the fail card's taboo ingest went through the REAL CLI and
+            # succeeded next to the None card (pre-fix this call exited
+            # 2 and the trial was mis-accounted as distill_fail)
+            row = {s["exp_id"]: s for s in out["settled"]}["E-0002"]
+            self.assertEqual(row["astrolabe"]["ingested"], 2)
+            self.assertIsNone(row["astrolabe"].get("error"))
+            self.assertEqual(out["n_taboo_ingested"], 1)
+            # the amendment-1 account is untouched: exactly one
+            # zero-knowledge row, no service errors, no downgrade
+            self.assertEqual(out["n_inconclusive"], 1)
+            self.assertEqual(out["inconclusive"], [
+                {"exp_id": "E-0003",
+                 "disposition": "inconclusive_settlement_not_knowledge"}])
+            self.assertEqual(out["distill_errors"], [])
+            self.assertFalse(out["distill_fail"])
+            self.assertEqual(m._svc_distill_fail_trials(
+                [{"arm": "b", "trial_no": 1, "distill": out}]), [])
+            # the CLI skip account is its own ledger: a re-ingest is
+            # idempotent for the pinned sources and counts exactly one
+            # skip (the None card) — a SKIP, not a distill error
+            store = m.astrolabe_root(tree, "w0")
+            team = m.TEAM["b"]["w0"]
+            ing = m.svc_ingest_cards(store, team,
+                                     str(cdir / "[EH]-*.json"))
+            self.assertEqual(ing["assets_registered"], 0)
+            self.assertEqual(ing["skipped_entries"], 1)
+            # disjointness on the persisted face: the taboo is exactly
+            # the fail card; the None exp_id registered nothing
+            taboo = m.svc_astrolabe_search(store, team, type_="taboo",
+                                           state="active")
+            self.assertEqual([h["id"] for h in taboo["hits"]], ["E-0002"])
+            conclusion = m.svc_astrolabe_search(store, team,
+                                                type_="conclusion",
+                                                state="active")
+            self.assertEqual(conclusion["hits"], [])
+
     def test_downgrade_and_disclosure_helpers(self):
         """_svc_distill_fail_trials skips zero-knowledge trials (the
         AB-S1 downgrade input); _svc_inconclusive_index lists arms

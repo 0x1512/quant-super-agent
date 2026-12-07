@@ -162,6 +162,38 @@ class TestDistillationMapping(unittest.TestCase):
         card["verdict"] = "inconclusive"
         self.assertIsNone(distill_card(card))
 
+    def test_null_verdict_card_skipped_zero_knowledge(self):
+        """Gap-fix S-01 (2026-12-07, aligned with the runner's
+        v1.3-amendment-1): verdict null means no settlement conclusion
+        exists — zero knowledge, no claim, so the mapping SKIPS the
+        card instead of refusing it. A directory glob may carry such
+        cards next to real ones; refusing the whole batch over a card
+        that claims nothing was the distill_fail mis-accounting."""
+        card = load("cards-alpha/E-3001.json")
+        card["verdict"] = None
+        self.assertIsNone(distill_card(card))
+
+    def test_absent_verdict_card_skipped_zero_knowledge(self):
+        """Same zero-knowledge shape when the key is missing entirely:
+        an unwritten conclusion is still not a knowledge claim."""
+        card = load("cards-alpha/E-3001.json")
+        del card["verdict"]
+        self.assertIsNone(distill_card(card))
+
+    def test_zero_knowledge_skip_relaxes_nothing_else(self):
+        """The skip is a NARROW carve-out: only the no-claim shape
+        (verdict null) skips. The moment a verdict IS claimed, the full
+        contract applies — a metrics-less pass card and an
+        out-of-vocabulary verdict stay loud refusals."""
+        base = load("cards-alpha/E-3001.json")
+        claimed = dict(base, verdict="pass", metrics={})
+        with self.assertRaises(SchemaError) as ctx:
+            distill_card(claimed)
+        self.assertIn("metrics", str(ctx.exception))
+        with self.assertRaises(SchemaError) as ctx:
+            distill_card(dict(base, verdict="maybe"))
+        self.assertIn("verdict", str(ctx.exception))
+
     def test_bad_verdict_refused_loudly(self):
         card = load("cards-alpha/E-3001.json")
         card["verdict"] = "maybe"
