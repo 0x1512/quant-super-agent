@@ -76,6 +76,97 @@ BUDGET = 2
 K_LADDER = (1, 2, 4, 8)
 
 
+class SignalDegeneracyLoop(unittest.TestCase):
+    """amendment-2 (exp-svc-ab-01): the evaluation-layer degenerate-signal
+    refusal is a BLOCKED iteration in the mining loop — the same accounting
+    class as a sandbox-blocked factor: the budget continues (the loop
+    advances to the next iteration and the trial closes normally) and the
+    block is recorded honestly. The catch is NARROW: any other ValueError
+    source (a real bug) must still propagate out of run_order."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        build_snapshot(cls.root / "snapshot", seed=42, tickers=8, days=60)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    H = ('{"mechanism": "m: degeneracy fixture", "falsifiable_condition": '
+         '"f", "admission": {"required_metrics": ["rankic_mean"], '
+         '"thresholds": {"rankic_mean": {"op": ">=", "value": 0.99}}, '
+         '"min_observations": 5}}')
+    # a factor that executes cleanly in the sandbox but scores NOTHING on
+    # any evaluation date (the last date is excluded by construction —
+    # IC needs a next-day forward return, so a signal on dates[-1] alone
+    # yields zero evaluation dates) → SignalDegeneracyError. The sandbox
+    # itself is satisfied: the factor runs and returns a valid matrix.
+    LASTDAY_CODE = ("def factor(closes, tickers, dates, i):\n"
+                    "    last = dates[-1]\n"
+                    "    if dates[i] != last:\n"
+                    "        return {}\n"
+                    "    return {tk: 1.0 for tk in tickers}\n")
+
+    def _run(self, code: str, budget: int, tag: str):
+        work = self.root / tag
+        llm = ScriptedLLM([self.H, code] * budget,
+                          run_log=work / "run_log.jsonl")
+        result = run_order(work, self.root / "snapshot", ORDER, llm,
+                           budget=budget, family=FAMILY, debate_rounds=0,
+                           verbose=False)
+        reg_lines = (work / "registry.jsonl").read_text("utf-8").splitlines()
+        return result, reg_lines
+
+    def test_degenerate_signal_is_a_blocked_iteration_budget_continues(
+            self):
+        # (a) + (c): budget=2 ⇒ BOTH iterations land (the loop never dies,
+        # never short-circuits), iteration 1 is recorded BLOCKED with the
+        # degeneracy stage, and the blocked row is faithfully written into
+        # the registry ledger
+        result, reg_lines = self._run(self.LASTDAY_CODE, 2, "deg")
+        its = result["iterations"]
+        self.assertEqual(len(its), 2, "budget must continue past the "
+                                       "degenerate-signal block")
+        self.assertEqual(its[0]["stage"], "signal_degeneracy")
+        self.assertIn("signal too sparse", its[0]["blocked"])
+        self.assertNotIn("settled", its[0])
+        self.assertEqual(its[1]["iteration"], 2)
+        self.assertEqual(result["admitted"], False)
+        # (c) honest accounting: a degenerate-signal block is NOT a settled
+        # trial — the registry carries BOTH hypothesis registrations (one
+        # per iteration, budget did continue) but NO experiment rows: the
+        # loop never reached the gate. The block itself lives in the
+        # iteration ledger and the issue comment.
+        self.assertEqual(len(reg_lines), 2)
+        for line in reg_lines:
+            self.assertIn('"hypothesis"', line)
+            self.assertNotIn('"experiment"', line)
+        # the honest summary face: the issue comment counts the block
+        state = json.loads((self.root / "deg" / "forge"
+                            / "state.json").read_text("utf-8"))
+        bodies = [c["body"] for issue in state["issues"]
+                  for c in issue["comments"]]
+        # BOTH iterations degenerate (the same factor is proposed each
+        # round) → the honest count is 2
+        self.assertTrue(any("Blocked attempts: 2" in b for b in bodies),
+                        bodies)
+
+    def test_other_valueerror_still_propagates(self):
+        # (b) narrowness: a real ValueError from OUTSIDE the evaluation
+        # refusal (here the loop's own fresh-workdir invariant) must NOT be
+        # swallowed by the degeneracy branch — it propagates out of
+        # run_order unchanged
+        with self.assertRaises(ValueError) as ctx:
+            run_order(self.root / "deg", self.root / "snapshot", ORDER,
+                      ScriptedLLM([]), budget=1, family=FAMILY,
+                      debate_rounds=0, verbose=False)
+        from qsa.engine import SignalDegeneracyError
+        self.assertNotIsInstance(ctx.exception, SignalDegeneracyError)
+        self.assertIn("already exists", str(ctx.exception))
+
+
 class ReplayParity(unittest.TestCase):
     """One recorded transcript, replayed through dispatch K tiers —
     byte-identical for every K."""

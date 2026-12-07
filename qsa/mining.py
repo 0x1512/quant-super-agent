@@ -240,6 +240,21 @@ def run_order(work: Path, snapshot_dir: Path, order_text: str, llm: BaseLLM,
                                 full_frame.opens)
             frame = engine.load_frame(snapshot_dir, h["window"])
             metrics = engine.evaluate_signal(frame, matrix)
+        except engine.SignalDegeneracyError as exc:
+            # Narrow: evaluation-layer degradation ONLY (the factor executed
+            # cleanly but its signal is too sparse for any evaluation date
+            # to yield an IC). A degenerate signal is one honest failed
+            # attempt — the same accounting class as a sandbox-blocked
+            # factor: blocked iteration, budget continues. Every other
+            # ValueError (window too short, missing data, ...) must keep
+            # propagating: a real bug is never swallowed here.
+            record.update({"stage": "signal_degeneracy",
+                           "blocked": str(exc)})
+            summary_iterations.append(record)
+            history.append(record)
+            log(f"[{it}] factor      BLOCKED (degenerate signal): "
+                f"{str(exc)[:90]}")
+            continue
         except SandboxError as exc:
             record.update({"stage": "factor_sandbox", "blocked": str(exc)})
             summary_iterations.append(record)

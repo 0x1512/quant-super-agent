@@ -122,5 +122,65 @@ class TestBudgetMetrics(unittest.TestCase):
         self.assertAlmostEqual(m["coverage"], 5 / 12, places=6)
 
 
+class TestSignalDegeneracy(unittest.TestCase):
+    """amendment-2 (exp-svc-ab-01): the evaluation-layer degenerate-signal
+    refusal is a NARROW exception class — a degenerate signal is one honest
+    failed attempt (mining records a blocked iteration, budget continues);
+    every other ValueError source must keep propagating unchanged."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.snap = snapshot.build_snapshot(Path(cls.tmp.name) / "snapshot",
+                                           seed=42, tickers=12, days=90)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _frame(self):
+        return engine.load_frame(self.snap.dir)
+
+    def test_degenerate_signal_raises_narrow_class(self):
+        # no evaluation date can yield an IC: an empty signal matrix has
+        # nothing to rank on any date
+        with self.assertRaises(engine.SignalDegeneracyError) as ctx:
+            engine.evaluate_signal(self._frame(), {})
+        self.assertIn("signal too sparse", str(ctx.exception))
+
+    def test_degeneracy_is_a_valueerror_but_not_a_sandbox_error(self):
+        # the ValueError contract is preserved for existing callers; the
+        # class is its OWN accounting type — the sandbox block (a factor
+        # that never executes) stays a distinct branch in qsa.mining
+        from qsa.sandbox import SandboxError
+        self.assertTrue(issubclass(engine.SignalDegeneracyError, ValueError))
+        self.assertFalse(
+            issubclass(engine.SignalDegeneracyError, SandboxError))
+        self.assertFalse(
+            issubclass(SandboxError, engine.SignalDegeneracyError))
+
+    def test_partial_degenerate_signal_same_class(self):
+        # a signal that scores on only ONE date: no adjacent pair (t, t+1)
+        # has both sides populated → no IC dates → same narrow refusal
+        frame = self._frame()
+        sig = {tk: {frame.dates[-1]: 1.0}
+               for tk in frame.tickers}  # only the LAST date: IC needs a
+        # next-day forward return, so no evaluation date has both sides
+        # populated → degenerate
+        with self.assertRaises(engine.SignalDegeneracyError):
+            engine.evaluate_signal(frame, sig)
+
+    def test_non_degenerate_valueerror_still_propagates(self):
+        # narrowness pinned: a REAL ValueError source (window too short)
+        # must NOT be swallowed by the degeneracy class — the mining loop
+        # may only special-case SignalDegeneracyError, so this keeps
+        # distinct types
+        with self.assertRaises(ValueError) as ctx:
+            engine.run(str(self.snap.dir), k=10,
+                       window=f"{self.snap.manifest['start']}:"
+                             f"{self.snap.manifest['start']}")
+        self.assertNotIsInstance(ctx.exception, engine.SignalDegeneracyError)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -109,6 +109,20 @@ def load_frame(snapshot_dir: str | Any, window: str | None = None) -> Frame:
     return Frame(closes, tickers, dates, info, volumes, cost_bps, opens)
 
 
+class SignalDegeneracyError(ValueError):
+    """Evaluation-layer degradation: the factor executed cleanly in the
+    sandbox but its signal is too sparse for any evaluation date to produce
+    an IC (no evaluation dates yielded an IC — signal too sparse).
+
+    Semantics: one honest failed attempt, the same accounting class as a
+    sandbox-blocked factor — the mining loop records it as a BLOCKED
+    iteration and the budget continues. It is NOT a harness bug: any other
+    ValueError (window too short, missing data, …) must keep propagating
+    exactly as before, so this class is narrow and never broadened.
+    Subclassing ``ValueError`` preserves the existing catch contract for
+    external callers; only ``qsa.mining`` may special-case it."""
+
+
 def evaluate_signal(frame: Frame, signal: SignalMatrix) -> dict[str, float]:
     """Evaluate a signal matrix over the frame: daily cross-sectional Spearman
     rank IC against next-day forward returns, quintile diagnostics, and the
@@ -181,7 +195,16 @@ def evaluate_signal(frame: Frame, signal: SignalMatrix) -> dict[str, float]:
             turnovers.append(0.5 * traded)
         prev_weights = weights
     if not ics:
-        raise ValueError("no evaluation dates produced an IC (signal too sparse)")
+        # Evaluation-layer degradation (not a sandbox failure): the factor
+        # executed cleanly but its signal matrix is too sparse for ANY
+        # evaluation date to yield an IC. A dedicated subclass keeps the
+        # ValueError contract for existing callers while letting qsa.mining
+        # record it as a BLOCKED iteration (budget continues) — a degenerate
+        # signal is one honest failed attempt, the same accounting class as
+        # a sandbox-blocked factor. All other ValueError sources keep
+        # propagating unchanged.
+        raise SignalDegeneracyError(
+            "no evaluation dates produced an IC (signal too sparse)")
     mean_ic = fmean(ics)
     sd = pstdev(ics) if len(ics) > 1 else 0.0
     if quintile_means:
