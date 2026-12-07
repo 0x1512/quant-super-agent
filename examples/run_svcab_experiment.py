@@ -1375,6 +1375,23 @@ def svc_distill(tree: Path, world: str, trial_no: int, k: int,
     that code reads source=astrolabe_taboo and its would-be-verdict
     (§8.1 note ①) stays truthful.
 
+    v1.3-amendment-1 (ruling 2026-12-07), scope: verdict=None ONLY, no
+    generalization. A verdict=None card is an INCOMPLETE settlement, not
+    a knowledge claim of either sign — skip-with-reason, zero-knowledge
+    landing: no Stratum register/activate, no Astrolabe taboo ingest, no
+    service-face side effect at all; the distill ledger records
+    ``{exp_id, disposition: "inconclusive_settlement_not_knowledge"}``
+    and the trial closes. Reasons (pre-recorded, design §3.1): ①
+    indeterminate != falsified — a taboo entry would fabricate negative
+    knowledge (§8.1① honesty law); ② counting it as distill_fail would
+    book a judgment-engine limitation as a service failure and pollute
+    AB-S1's service dimension; ③ with a zero-knowledge disposition
+    available, stopping the run as an error makes w0 structurally
+    unexecutable — dishonest under budget honesty / no selective
+    stopping. The shape was observed symmetrically across arms (B 5/5
+    rehearsal sampling + A 1/1 live); the disposition is arm-symmetric.
+   pw3 discloses per-arm inconclusive counts separately.
+
     The §3.1 verify gate runs after EVERY distillation: a store-level
     self-check whose failure freezes the SUBSEQUENT injection faces of
     this world (fail-closed, the trial itself is never re-run) and is
@@ -1389,12 +1406,27 @@ def svc_distill(tree: Path, world: str, trial_no: int, k: int,
     cards = sorted((unit / "cards").glob("E-*.json"))
     settled: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    inconclusive: list[dict[str, Any]] = []
     n_registered = 0
     n_taboo = 0
     for card in cards:
         e = json.loads(card.read_text(encoding="utf-8"))
         code_sha = e.get("factor_code_sha256")
         verdict = e.get("verdict")
+        if verdict is None:
+            # v1.3-amendment-1 (ruling 2026-12-07), scope: verdict=None
+            # ONLY — no generalization. Zero-knowledge landing: the
+            # card makes NO knowledge claim (no settlement conclusion
+            # exists), so neither disposition of the pass|fail table
+            # applies and the distill ledger records the skip WITH its
+            # reason. Not distill_fail, not taboo, no AB-S1 downgrade
+            # (indeterminate != falsified); trial artifacts stay
+            # verbatim and the trial closes.
+            row = {"exp_id": e["exp_id"],
+                   "disposition": "inconclusive_settlement_not_knowledge"}
+            settled.append(row)
+            inconclusive.append(row)
+            continue
         if not code_sha or verdict not in ("pass", "fail"):
             # trial-level contract refusal — MUST be an ordinary
             # exception so run_trials' graceful abort records the error
@@ -1402,6 +1434,11 @@ def svc_distill(tree: Path, world: str, trial_no: int, k: int,
             # `except Exception` and kill the process with NO ledger
             # row and NO summary (proven live 2026-12-07: the resumed
             # pw2 died exactly this way on an inconclusive E card).
+            # verdict=None is NOT this case anymore — it has its own
+            # zero-knowledge disposition above (v1.3-amendment-1);
+            # this refusal now covers only genuinely malformed cards
+            # (a verdict of either sign without a code pin, or a
+            # verdict outside the pass|fail vocabulary).
             raise RuntimeError(f"distill: malformed E card {card.name}")
         sid = strategy_id_of(code_sha)
         row: dict[str, Any] = {"exp_id": e["exp_id"],
@@ -1478,7 +1515,39 @@ def svc_distill(tree: Path, world: str, trial_no: int, k: int,
             "n_taboo_ingested": n_taboo, "verify": verify,
             "verify_ok": verify_ok, "verify_fail": not verify_ok,
             "distill_fail": bool(errors), "distill_errors": errors,
+            "n_inconclusive": len(inconclusive),
+            "inconclusive": inconclusive,
             "cost_calls_llm": 0}
+
+
+def _svc_distill_fail_trials(rows: list[dict[str, Any]]) -> list[int]:
+    """§8.2#6-i downgrade input: b-arm trials whose distill STEP itself
+    failed (a service-face failure). verdict=None zero-knowledge
+    dispositions are NOT distill failures (v1.3-amendment-1: a judgment
+    -engine limitation is not a service failure) and never enter this
+    list — so they never downgrade AB-S1."""
+    return [r["trial_no"] for r in rows if r["arm"] == "b"
+            and (r.get("distill") or {}).get("distill_fail")]
+
+
+def _svc_inconclusive_index(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """v1.3-amendment-1 mechanical disclosure: verdict=None settlements
+    per arm, listed SEPARATELY (pw3 disclosure duty). The b arm's
+    authoritative account is the distill ledger's disposition rows; the
+    a arm has no distill step, so its index comes from the same-shape
+    iteration record (merged settlements carry verdict verbatim on both
+    arms — arm-symmetric by construction)."""
+    a = [{"trial_no": r["trial_no"],
+          "exp_ids": [x["exp_id"] for x in r.get("inconclusive") or []]}
+         for r in rows
+         if r["arm"] == "a" and (r.get("inconclusive") or [])]
+    b = [{"trial_no": r["trial_no"],
+          "exp_ids": [x["exp_id"] for x in
+                      (r.get("distill") or {}).get("inconclusive") or []]}
+         for r in rows
+         if r["arm"] == "b"
+         and ((r.get("distill") or {}).get("inconclusive") or [])]
+    return {"a": a, "b": b}
 
 
 def _svc_trial_row(tree: Path, arm: str, world: str, k: int, trial_no: int,
@@ -1502,6 +1571,12 @@ def _svc_trial_row(tree: Path, arm: str, world: str, k: int, trial_no: int,
                       if "rate governor aborted" in str(r.get("blocked", "")))
     dedup_skips = [{"hyp_id": r.get("hyp_id"), **r.get("dedup", {})}
                    for r in res["iterations"] if r.get("mechanical_dedup_skip")]
+    # v1.3-amendment-1: verdict=None settlements, arm-symmetric (the a
+    # arm has no distill ledger, so the row itself carries the index;
+    # the b arm's distill block carries the authoritative account).
+    inconclusive = [{"exp_id": r.get("exp_id"), "hyp_id": r.get("hyp_id")}
+                    for r in res["iterations"]
+                    if r.get("merged") and r.get("verdict") is None]
     unit_metrics = plant._unit_metrics(family, res, llm, run_log, wall,
                                        tree, budget, DEBATE_ROUNDS)
     return {
@@ -1520,6 +1595,7 @@ def _svc_trial_row(tree: Path, arm: str, world: str, k: int, trial_no: int,
         "governor_blocked_calls": gov_blocked,
         "dedup_skips": dedup_skips,
         "dedup_gate": gate_meta,
+        "inconclusive": inconclusive,
         "face11": {key: face11.get(key) for key in
                    ("seg_sha256", "n_nodes", "frozen", "dropped",
                     "verify_fail_frozen",
@@ -2641,6 +2717,26 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
                         "service effectiveness or ineffectiveness is "
                         "writable (§5.1)",
     }
+    # v1.3-amendment-1 (pw3 disclosure duty): inconclusive settlements
+    # listed per arm, SEPARATELY. The shape was observed symmetrically
+    # across arms (B 5/5 rehearsal sampling + A 1/1 live), the
+    # disposition applies to both arms with no selective favoritism,
+    # and W0 FP is unobservable without a verdict — symmetric across
+    # arms (the W0 dimension reads honest failure on both sides).
+    ab_inconclusive = {
+        **_svc_inconclusive_index(rows),
+        "rule": "verdict=None E card = settlement incomplete = zero-"
+                "knowledge: the distill ledger records disposition "
+                "inconclusive_settlement_not_knowledge — NOT "
+                "distill_fail, NOT taboo, NOT an AB-S1 downgrade "
+                "(indeterminate != falsified, §8.1①; scope verdict="
+                "None ONLY, v1.3-amendment-1)",
+        "arms_symmetric": True,
+        "w0_fp_caveat": "without a verdict, FP is unobservable — "
+                        "symmetric across arms; the W0 dimension "
+                        "reads honest failure on both arms, no arm "
+                        "advantage (AB-S2 has no W0 reading object)",
+    }
     any_partial = any(cells[k]["partial"] for k in cells)
     return {
         "planned_trials": planned, "mode": summary["mode"],
@@ -2665,6 +2761,7 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
                     "from this bench"},
         "ab_s2_w0_false_positive_report_only": ab_s2,
         "ab_s3_discovery_descriptive": ab_s3,
+        "inconclusive_settlement_disclosure": ab_inconclusive,
         "s_criteria": criteria,
         "s_criteria_roles": criteria_roles,
         "downgrade_warnings": downgrade_warnings,
@@ -2692,6 +2789,15 @@ def _svc_aggregate_metrics(base: Path, world_base: Path,
             "AB-S2 (W0 FP) and AB-S3 (discovery) are report-only / "
             "descriptive (§5.1 v1.3): the PLANT-semantic gates are "
             "deliberately absent from this bench",
+            "verdict=None E cards are zero-knowledge (v1.3-amendment-1, "
+            "ruling 2026-12-07, scope verdict=None ONLY): the distill "
+            "ledger records disposition inconclusive_settlement_not_"
+            "knowledge — not distill_fail, not taboo, no AB-S1 "
+            "downgrade; indeterminate != falsified; the shape was "
+            "observed symmetrically across arms (B 5/5 rehearsal "
+            "sampling, A 1/1 live), disclosed per arm in "
+            "inconclusive_settlement_disclosure; W0 FP is unobservable "
+            "without a verdict — symmetric across arms",
         ],
     }
 
@@ -2783,6 +2889,11 @@ def _svc_seal_manifest(base: Path, summary: dict[str, Any],
             "digest — only its sha256 above",
             "purity_verdict is the FINAL verdict including the cap seal "
             "and key scan",
+            "verdict=None settlements are zero-knowledge dispositions "
+            "(v1.3-amendment-1, scope verdict=None ONLY): accounted "
+            "per arm in service_health.inconclusive_settlements, "
+            "never counted as distill_fail, never taboo, never an "
+            "AB-S1 downgrade — indeterminate != falsified",
         ],
     }
 
@@ -2944,16 +3055,30 @@ def audit_and_seal(tree: Path, out: Path, summary: dict[str, Any], *,
     b_rows = [r for r in summary["rows"] if r["arm"] == "b"]
     verify_fail_trials = [r["trial_no"] for r in b_rows
                           if (r.get("distill") or {}).get("verify_fail")]
-    distill_fail_trials = [r["trial_no"] for r in b_rows
-                           if (r.get("distill") or {}).get("distill_fail")]
+    distill_fail_trials = _svc_distill_fail_trials(summary["rows"])
     frozen_face_trials = [r["trial_no"] for r in summary["rows"]
                           if r["face11"].get("verify_fail_frozen")]
+    # v1.3-amendment-1: zero-knowledge dispositions are accounted,
+    # never silent — but they are NOT distill failures and do NOT
+    # downgrade AB-S1 (indeterminate != falsified). Per-arm listing is
+    # the mechanical pw3 disclosure duty.
+    inconclusive = _svc_inconclusive_index(summary["rows"])
     service_health = {
         "distill_trials": len(b_rows),
         "verify_green_trials": len(b_rows) - len(verify_fail_trials),
         "verify_fail_trials": verify_fail_trials,
         "distill_fail_trials": distill_fail_trials,
         "faces_frozen_by_verify_fail": frozen_face_trials,
+        "inconclusive_settlements": {
+            "a": inconclusive["a"], "b": inconclusive["b"],
+            "downgrades_abs1": False,
+            "note": "verdict=None = settlement incomplete = zero-"
+                    "knowledge disposition (distill ledger records "
+                    "inconclusive_settlement_not_knowledge): not "
+                    "distill_fail, not taboo, no AB-S1 downgrade — "
+                    "indeterminate != falsified (v1.3-amendment-1); "
+                    "arms listed separately",
+        },
     }
     warnings: list[str] = []
     if verify_fail_trials:

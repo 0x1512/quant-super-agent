@@ -820,13 +820,29 @@ class TestExternalKillResume(unittest.TestCase):
         must surface as a caught trial error (error row + keep completed
         trials), NOT as a SystemExit that escapes `except Exception`
         and kills the process with no ledger row (proven live on
-        2026-12-07)."""
+        2026-12-07). Malformed = a verdict of either sign WITHOUT a
+        code pin, or a verdict outside the pass|fail vocabulary —
+        verdict=None is NOT malformed anymore (v1.3-amendment-1 gives
+        it the zero-knowledge disposition, tested in
+        TestInconclusiveSkipWithReason)."""
         with tempfile.TemporaryDirectory() as td:
             tree = Path(td)
             unit = _make_closed_unit(tree, "b", "w0", 1)
-            # the synthetic E-0003 carries verdict=None -> malformed
-            cards = sorted((unit / "cards").glob("E-*.json"))
-            self.assertTrue(cards)
+            # the synthetic E-0003 carries verdict=None -> now legal;
+            # overwrite it with a GENUINELY malformed card: a pass
+            # verdict with no factor_code_sha256 (a knowledge claim
+            # without a code pin — still a hard contract refusal)
+            (unit / "cards" / "E-0003.json").write_text(json.dumps({
+                "exp_id": "E-0003", "hyp_id": "H-0003", "verdict": "pass",
+                "metrics": {"n_dates": 85}}), encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                m.svc_distill(tree, "w0", trial_no=2, k=1,
+                              res={"iterations": [], "admitted": False})
+            self.assertIn("malformed E card", str(ctx.exception))
+            # a bogus verdict string is equally refused
+            (unit / "cards" / "E-0003.json").write_text(json.dumps({
+                "exp_id": "E-0003", "hyp_id": "H-0003", "verdict": "maybe",
+                "factor_code_sha256": "ab" * 32}), encoding="utf-8")
             with self.assertRaises(RuntimeError) as ctx:
                 m.svc_distill(tree, "w0", trial_no=2, k=1,
                               res={"iterations": [], "admitted": False})
@@ -857,6 +873,204 @@ class TestExternalKillResume(unittest.TestCase):
                             "resume: prefix row in arm "
                             f"{row['arm']!r} (trial {row['trial_no']}) "
                             "needs manual reconciliation")
+
+
+class TestInconclusiveSkipWithReason(unittest.TestCase):
+    """v1.3-amendment-1 (ruling 2026-12-07), scope: verdict=None ONLY,
+    no generalization. A verdict=None E card is an INCOMPLETE
+    settlement = zero-knowledge disposition: the distill ledger records
+    {exp_id, disposition: "inconclusive_settlement_not_knowledge"};
+    it is NOT distill_fail, NOT taboo, and never downgrades AB-S1
+    (indeterminate != falsified). The four ruling points are asserted
+    mechanically below; the with-verdict paths (pass -> Stratum
+    register+activate, fail -> Astrolabe taboo single-source) must stay
+    byte-equivalent to the pre-amendment contract."""
+
+    INCONCLUSIVE_CARD = {"schema": "experiment_result", "exp_id": "E-0003",
+                         "hyp_id": "H-0003", "verdict": None,
+                         "factor_code_sha256": "cc" * 32}
+
+    def _tree(self, root: Path, cards: list[dict]) -> Path:
+        cdir = root / "b" / "w0" / "t1" / "cards"
+        cdir.mkdir(parents=True)
+        for c in cards:
+            (cdir / f"{c['exp_id']}.json").write_text(
+                json.dumps(c, sort_keys=True) + "\n", encoding="utf-8")
+        return root
+
+    def test_verdict_none_zero_knowledge_disposition(self):
+        """The four ruling points, on an inconclusive-only tree:
+        (1) the zero-knowledge landing is faithfully recorded in the
+        distill ledger; (2) distill_fail stays unchanged (False, no
+        errors); (3) taboo stays empty — no ingest call, no
+        service-face keys; (4) the trial cannot enter the
+        _svc_distill_fail_trials AB-S1 downgrade list."""
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree(Path(td), [dict(self.INCONCLUSIVE_CARD)])
+            calls: dict[str, list] = {"register": [], "activate": [],
+                                      "ingest": []}
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: calls["register"].append(a)), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: calls["activate"].append(a)), \
+                 mock.patch.object(m, "svc_ingest_cards",
+                                   lambda *a, **k:
+                                   calls["ingest"].append(a)), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1,
+                                    {"iterations": [], "admitted": False})
+            # (1) zero-knowledge landing, recorded with its reason —
+            # and NOTHING else on the row (no stratum, no astrolabe)
+            self.assertEqual(out["settled"], [
+                {"exp_id": "E-0003",
+                 "disposition": "inconclusive_settlement_not_knowledge"}])
+            self.assertEqual(out["n_inconclusive"], 1)
+            self.assertEqual(out["inconclusive"], out["settled"])
+            # (2) distill_fail unchanged
+            self.assertFalse(out["distill_fail"])
+            self.assertEqual(out["distill_errors"], [])
+            # (3) taboo empty: no service call of ANY kind fired
+            self.assertEqual(calls["register"], [])
+            self.assertEqual(calls["activate"], [])
+            self.assertEqual(calls["ingest"], [])
+            self.assertEqual(out["n_taboo_ingested"], 0)
+            self.assertEqual(out["n_registered"], 0)
+            # (4) AB-S1 not downgraded: the distill block this trial
+            # would contribute can never enter the downgrade list
+            self.assertEqual(m._svc_distill_fail_trials(
+                [{"arm": "b", "trial_no": 1, "distill": out}]), [])
+            # the verify gate still ran after the distillation
+            self.assertEqual(out["verify"]["status"], "absent")
+            self.assertTrue(out["verify_ok"])
+
+    def test_with_verdict_paths_unchanged_alongside_inconclusive(self):
+        """pass -> register+activate; fail -> exactly one taboo ingest;
+        verdict=None -> the zero-knowledge row, in the same mixed trial
+        (the live w0 shape). The with-verdict rows keep their
+        pre-amendment shape; the inconclusive card adds NO service
+        call."""
+        pass_card = {"schema": "experiment_result", "exp_id": "E-0001",
+                     "hyp_id": "H-0001", "verdict": "pass",
+                     "factor_code_sha256": "aa" * 32}
+        fail_card = {"schema": "experiment_result", "exp_id": "E-0002",
+                     "hyp_id": "H-0002", "verdict": "fail",
+                     "factor_code_sha256": "bb" * 32}
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree(Path(td), [pass_card, fail_card,
+                                         dict(self.INCONCLUSIVE_CARD)])
+            calls: dict[str, list] = {"register": [], "activate": [],
+                                      "ingest": []}
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k: calls["register"].append(a)), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k: calls["activate"].append(a)), \
+                 mock.patch.object(m, "svc_ingest_cards",
+                                   lambda *a, **k:
+                                   calls["ingest"].append(a) or
+                                   {"assets_registered": 1}), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1,
+                                    {"iterations": [], "admitted": False})
+            by_exp = {s["exp_id"]: s for s in out["settled"]}
+            # with-verdict paths: byte-equivalent to the pre-amendment
+            # contract (register/activate keys present on both)
+            pass_sid = m.strategy_id_of("aa" * 32)
+            fail_sid = m.strategy_id_of("bb" * 32)
+            self.assertEqual([a[2] for a in calls["register"]], [pass_sid])
+            self.assertEqual([a[2] for a in calls["activate"]], [pass_sid])
+            self.assertEqual(len(calls["ingest"]), 1,
+                             "exactly one taboo ingest: the fail card")
+            self.assertTrue(by_exp["E-0001"]["stratum"]["registered"])
+            self.assertTrue(by_exp["E-0001"]["stratum"]["activated"])
+            self.assertFalse(by_exp["E-0002"]["stratum"]["registered"])
+            self.assertEqual(by_exp["E-0002"]["stratum"]["reason"],
+                             "fail_verdict_taboo_single_source")
+            self.assertIn("astrolabe", by_exp["E-0002"])
+            self.assertEqual(out["n_registered"], 1)
+            self.assertEqual(out["n_taboo_ingested"], 1,
+                             "the fail card alone taboos; the "
+                             "inconclusive card adds no ingest")
+            # inconclusive path: zero-knowledge row, no service keys
+            self.assertEqual(by_exp["E-0003"],
+                             {"exp_id": "E-0003",
+                              "disposition":
+                              "inconclusive_settlement_not_knowledge"})
+            self.assertNotIn("stratum", by_exp["E-0003"])
+            self.assertNotIn("astrolabe", by_exp["E-0003"])
+            self.assertEqual(out["n_inconclusive"], 1)
+            # service is green -> no distill_fail, no AB-S1 downgrade
+            self.assertFalse(out["distill_fail"])
+
+    def test_ingest_call_count_exact(self):
+        """Call-count exactness on the mixed tree: 1 ingest (the fail
+        card), 0 registers/activates beyond the pass card — proving the
+        inconclusive card fires no service face at all."""
+        pass_card = {"schema": "experiment_result", "exp_id": "E-0001",
+                     "hyp_id": "H-0001", "verdict": "pass",
+                     "factor_code_sha256": "aa" * 32}
+        with tempfile.TemporaryDirectory() as td:
+            tree = self._tree(Path(td), [pass_card,
+                                         dict(self.INCONCLUSIVE_CARD)])
+            n = {"register": 0, "activate": 0, "ingest": 0}
+
+            def ing(store, team, glob_):
+                n["ingest"] += 1
+                return {"assets_registered": 0}
+
+            with mock.patch.object(m, "svc_stratum_register",
+                                   lambda *a, **k:
+                                   n.__setitem__("register",
+                                                 n["register"] + 1)), \
+                 mock.patch.object(m, "svc_stratum_activate",
+                                   lambda *a, **k:
+                                   n.__setitem__("activate",
+                                                 n["activate"] + 1)), \
+                 mock.patch.object(m, "svc_ingest_cards", ing), \
+                 mock.patch.object(m, "svc_astrolabe_verify",
+                                   lambda store: {"status": "GREEN"}):
+                out = m.svc_distill(tree, "w0", 1, 1,
+                                    {"iterations": [], "admitted": False})
+            # a pass-only + inconclusive tree: the inconclusive card
+            # must NOT trigger the fail-card taboo ingest (its glob
+            # covers the cards dir; the count stays 0 with no fail
+            # card — the amendment adds no ingest of its own)
+            self.assertEqual(n, {"register": 1, "activate": 1,
+                                 "ingest": 0})
+            self.assertEqual(out["n_inconclusive"], 1)
+            self.assertFalse(out["distill_fail"])
+
+    def test_downgrade_and_disclosure_helpers(self):
+        """_svc_distill_fail_trials skips zero-knowledge trials (the
+        AB-S1 downgrade input); _svc_inconclusive_index lists arms
+        SEPARATELY (pw3 disclosure duty) — a-only, b-only, and empty
+        shapes."""
+        rows = [
+            {"arm": "a", "trial_no": 1, "inconclusive":
+             [{"exp_id": "E-0003", "hyp_id": "H-0003"}]},
+            {"arm": "b", "trial_no": 2, "distill":
+             {"distill_fail": True, "inconclusive": []}},
+            {"arm": "b", "trial_no": 3, "distill":
+             {"distill_fail": False, "inconclusive":
+              [{"exp_id": "E-0009",
+                "disposition": "inconclusive_settlement_not_knowledge"}]}},
+            {"arm": "a", "trial_no": 4, "inconclusive": []},
+        ]
+        # (4) again, at the aggregate level: only the SERVICE failure
+        # enters the downgrade list — the zero-knowledge trial does not
+        self.assertEqual(m._svc_distill_fail_trials(rows), [2])
+        idx = m._svc_inconclusive_index(rows)
+        self.assertEqual(idx["a"], [{"trial_no": 1,
+                                     "exp_ids": ["E-0003"]}])
+        self.assertEqual(idx["b"], [{"trial_no": 3,
+                                     "exp_ids": ["E-0009"]}])
+        # empty shapes stay per-arm lists, never merged
+        self.assertEqual(m._svc_inconclusive_index(
+            [{"arm": "a", "trial_no": 1, "inconclusive": []},
+             {"arm": "b", "trial_no": 2, "distill":
+              {"distill_fail": False, "inconclusive": []}}]),
+            {"a": [], "b": []})
 
 
 if __name__ == "__main__":
