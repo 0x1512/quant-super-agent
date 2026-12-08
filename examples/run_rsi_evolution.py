@@ -2173,7 +2173,11 @@ def phase_evo(work: Path, mode: str, rehearsal_rounds: int) -> int:
     fuses, no selective stopping."""
     work = Path(work)
     anchors = _require_anchors(work)
-    if anchors.get("caps_error"):
+    # The ph0 cap seal records the offline refusal of a cold environment
+    # (no work/llmloop_live/calibration.json — true of every fresh
+    # checkout and of CI). Scripted rehearsal is zero-live-call by
+    # design and must proceed offline; only live mode is refused here.
+    if mode == "live" and anchors.get("caps_error"):
         raise SystemExit(f"cap seal failed in ph0: {anchors['caps_error']} "
                          "— live is refused")
     universe = sealed_world_universe(work)

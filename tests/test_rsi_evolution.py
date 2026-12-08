@@ -71,6 +71,20 @@ class Anchored(unittest.TestCase):
         cls.anchors = rsi.phase_ph0(cls.work)
         cls.champ = rsi.initial_champion(
             cls.anchors["ref_ic_manifest_record"])
+        # The sealed PLANT worlds are read (never written) by the
+        # scripted faces; a cold checkout has the committed manifest but
+        # no snapshots, so the shared fixture rebuilds them
+        # deterministically (same face ScriptedEvolutionE2E used to
+        # carry — lifted here because AuditPoison, alphabetically the
+        # first class, needs them too).
+        for w in rpe.WORLD_IDS:
+            snap = rpe.world_snapshot_dir(ROOT / "work" / "plant_experiment",
+                                          w)
+            if not snap.exists():
+                spec = rpe.PRE_REGISTERED_WORLDS[w]
+                build_snapshot(snap, seed=spec["seed"], tickers=rpe.TICKERS,
+                               days=rpe.DAYS, start=rpe.START,
+                               plant=spec["plant"])
 
     @classmethod
     def tearDownClass(cls):
@@ -557,14 +571,8 @@ class ScriptedEvolutionE2E(Anchored):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        for w in rpe.WORLD_IDS:
-            snap = rpe.world_snapshot_dir(ROOT / "work" / "plant_experiment",
-                                          w)
-            if not snap.exists():
-                spec = rpe.PRE_REGISTERED_WORLDS[w]
-                build_snapshot(snap, seed=spec["seed"], tickers=rpe.TICKERS,
-                               days=rpe.DAYS, start=rpe.START,
-                               plant=spec["plant"])
+        # (snapshot rebuild lives in the shared Anchored fixture now —
+        # AuditPoison, alphabetically first, needs the same worlds)
 
     def setUp(self):
         self._fixture = rsi.ACTIVE_FIXTURE
