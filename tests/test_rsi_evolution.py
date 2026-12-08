@@ -56,6 +56,16 @@ class Anchored(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        # Double insurance (kept on purpose even after the anchor
+        # became a committed file): a missing anchor must SKIP, not
+        # SystemExit — SystemExit raised inside setUpClass escapes
+        # unittest's error handling and hard-kills the whole discover
+        # run without a summary line (CI 2026-12-08, run 48055778667).
+        if not rsi.PLANT_SEALED_MANIFEST.exists():
+            raise unittest.SkipTest(
+                "sealed PLANT-01 manifest missing — the committed "
+                "anchor work/plant_experiment/manifest.json is "
+                "required before the anchored faces can run")
         cls._tmp = tempfile.TemporaryDirectory(prefix="rsi-tests-")
         cls.work = Path(cls._tmp.name)
         cls.anchors = rsi.phase_ph0(cls.work)

@@ -1,0 +1,1606 @@
+{
+  "experiment": "exp-plant-01",
+  "sealed_at": "2026-12-06T15:34:19Z",
+  "python": "3.12.13",
+  "engine": "qsa-eval-0.7.0",
+  "mode": "live",
+  "model": "glm-5.3-flash->gateway",
+  "caps": {
+    "qpm_cap": 20.0,
+    "max_in_flight": 4,
+    "provenance": {
+      "qpm_cap": "calibration",
+      "max_in_flight": "calibration"
+    },
+    "source": "work/llmloop_live/calibration.json",
+    "clamped_to_defaults": true,
+    "seal_assertion": "pass"
+  },
+  "calibration": "work/llmloop_live/calibration.json",
+  "worlds": {
+    "w0": {
+      "seed": 19,
+      "plant": null,
+      "manifest_hash": "5dcb20abbcc87de7d7b4be3bd64302ea96b063274ad7823aa7cc3bfd78eb0852",
+      "ref_ic": 0.000795,
+      "family": "px_w0",
+      "window": "20240102:20240506"
+    },
+    "w1": {
+      "seed": 19,
+      "plant": {
+        "effect": "reversal",
+        "strength": 0.1
+      },
+      "manifest_hash": "72343bc4e1a620f75a26a5a8e19c10df1267d87a90ffdaabe8292e21331bd294",
+      "ref_ic": 0.108233,
+      "family": "px_w1",
+      "window": "20240102:20240506"
+    },
+    "w2": {
+      "seed": 19,
+      "plant": {
+        "effect": "reversal",
+        "strength": 0.2
+      },
+      "manifest_hash": "a41835fdf897d9dd975f664d02e4042204183f046306bf22029b271aff24b73e",
+      "ref_ic": 0.192069,
+      "family": "px_w2",
+      "window": "20240102:20240506"
+    },
+    "w3": {
+      "seed": 19,
+      "plant": {
+        "effect": "reversal",
+        "strength": 0.3
+      },
+      "manifest_hash": "400f5b41d1cb5277643318ef28a419e1b387028835fac264d92831e29951f78e",
+      "ref_ic": 0.273919,
+      "family": "px_w3",
+      "window": "20240102:20240506"
+    }
+  },
+  "order_template_sha256": "9edb2f899798b194720a55e9050510d48a59c4db6337622e59d29ba9c9ed38f5",
+  "tree_digest": "d76df33381c3b89af14b4d1febe26519589875bedfa9a509ac23d6536c1daaa3",
+  "trials": [
+    {
+      "world": "w0",
+      "family": "px_w0",
+      "unit": "px_w0_t01",
+      "trial": 1,
+      "pre_registry_lines": 0,
+      "unit_dir": "w0/t01",
+      "run_log": "w0/t01/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0002",
+      "rankic_mean": -0.024975,
+      "ref_ic": 0.000795,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "threshold_miss"
+      ],
+      "blocked_stages": {
+        "factor_sandbox": 1,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w0",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 1
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "threshold_miss"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 1,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 1,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 2,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 0.5,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1340,
+          "completion_tokens": 13028,
+          "total_tokens": 14368,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 206.729,
+        "wall_s": 296.899,
+        "run_log": "w0/t01/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w1",
+      "family": "px_w1",
+      "unit": "px_w1_t01",
+      "trial": 1,
+      "pre_registry_lines": 0,
+      "unit_dir": "w1/t01",
+      "run_log": "w1/t01/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0003",
+      "rankic_mean": 0.061661,
+      "ref_ic": 0.108233,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "threshold_miss",
+        "deflation"
+      ],
+      "blocked_stages": {
+        "gate": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 6,
+      "unit_metrics": {
+        "family": "px_w1",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 2,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 2
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "threshold_miss",
+          "deflation"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 1,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 1,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 2,
+        "sandbox_cleared": 2,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 1
+        },
+        "requests": 6,
+        "tokens": {
+          "prompt_tokens": 1735,
+          "completion_tokens": 13153,
+          "total_tokens": 14888,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 207.148,
+        "wall_s": 207.488,
+        "run_log": "w1/t01/run_log.jsonl",
+        "run_log_entries": 6
+      }
+    },
+    {
+      "world": "w2",
+      "family": "px_w2",
+      "unit": "px_w2_t01",
+      "trial": 1,
+      "pre_registry_lines": 0,
+      "unit_dir": "w2/t01",
+      "run_log": "w2/t01/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.192069,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_sandbox": 1,
+        "factor_llm": 1,
+        "gate": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w2",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1,
+          "factor_llm": 1,
+          "gate": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1276,
+          "completion_tokens": 13301,
+          "total_tokens": 14577,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 227.635,
+        "wall_s": 317.835,
+        "run_log": "w2/t01/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w3",
+      "family": "px_w3",
+      "unit": "px_w3_t01",
+      "trial": 1,
+      "pre_registry_lines": 0,
+      "unit_dir": "w3/t01",
+      "run_log": "w3/t01/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.273919,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 2,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w3",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 0,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": null,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 2,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1399,
+          "completion_tokens": 15347,
+          "total_tokens": 16746,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 243.336,
+        "wall_s": 333.639,
+        "run_log": "w3/t01/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w0",
+      "family": "px_w0",
+      "unit": "px_w0_t02",
+      "trial": 2,
+      "pre_registry_lines": 4,
+      "unit_dir": "w0/t02",
+      "run_log": "w0/t02/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0003",
+      "rankic_mean": -0.0,
+      "ref_ic": 0.000795,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "deflation"
+      ],
+      "blocked_stages": {
+        "factor_llm": 2
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w0",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 1
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "deflation"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 1,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 1,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_llm": 2
+        },
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 1008,
+          "completion_tokens": 14046,
+          "total_tokens": 15054,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 237.904,
+        "wall_s": 418.191,
+        "run_log": "w0/t02/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w1",
+      "family": "px_w1",
+      "unit": "px_w1_t02",
+      "trial": 2,
+      "pre_registry_lines": 5,
+      "unit_dir": "w1/t02",
+      "run_log": "w1/t02/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.108233,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 2,
+        "factor_sandbox": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 6,
+      "unit_metrics": {
+        "family": "px_w1",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 2,
+          "factor_sandbox": 1
+        },
+        "requests": 6,
+        "tokens": {
+          "prompt_tokens": 1686,
+          "completion_tokens": 14087,
+          "total_tokens": 15773,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 227.477,
+        "wall_s": 227.713,
+        "run_log": "w1/t02/run_log.jsonl",
+        "run_log_entries": 6
+      }
+    },
+    {
+      "world": "w2",
+      "family": "px_w2",
+      "unit": "px_w2_t02",
+      "trial": 2,
+      "pre_registry_lines": 3,
+      "unit_dir": "w2/t02",
+      "run_log": "w2/t02/run_log.jsonl",
+      "admitted": true,
+      "exp_id": "E-0001",
+      "rankic_mean": 0.070097,
+      "ref_ic": 0.192069,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": true
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "threshold_miss"
+      ],
+      "blocked_stages": {},
+      "governor_blocked_calls": 0,
+      "review_rounds": 1,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w2",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 1,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "pass": 1
+        },
+        "final_verdict": "pass",
+        "admitted": true,
+        "attribution_classes": [
+          "threshold_miss"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 1,
+          "audited_calls": 0,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 0,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 0,
+        "blocked_stages": {},
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 1316,
+          "completion_tokens": 9508,
+          "total_tokens": 10824,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 155.219,
+        "wall_s": 155.381,
+        "run_log": "w2/t02/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w3",
+      "family": "px_w3",
+      "unit": "px_w3_t02",
+      "trial": 2,
+      "pre_registry_lines": 3,
+      "unit_dir": "w3/t02",
+      "run_log": "w3/t02/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0001",
+      "rankic_mean": -0.023817,
+      "ref_ic": 0.273919,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "threshold_miss"
+      ],
+      "blocked_stages": {
+        "gate": 1,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w3",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 1
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "threshold_miss"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 2,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 0,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 1,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1430,
+          "completion_tokens": 10647,
+          "total_tokens": 12077,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 172.353,
+        "wall_s": 262.653,
+        "run_log": "w3/t02/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w0",
+      "family": "px_w0",
+      "unit": "px_w0_t03",
+      "trial": 3,
+      "pre_registry_lines": 8,
+      "unit_dir": "w0/t03",
+      "run_log": "w0/t03/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.000795,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 2,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w0",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 0,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": null,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 2,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1410,
+          "completion_tokens": 16328,
+          "total_tokens": 17738,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 274.63,
+        "wall_s": 364.97,
+        "run_log": "w0/t03/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w1",
+      "family": "px_w1",
+      "unit": "px_w1_t03",
+      "trial": 3,
+      "pre_registry_lines": 8,
+      "unit_dir": "w1/t03",
+      "run_log": "w1/t03/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.108233,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_llm": 2,
+        "factor_sandbox": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w1",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_llm": 2,
+          "factor_sandbox": 1
+        },
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 927,
+          "completion_tokens": 9489,
+          "total_tokens": 10416,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 151.027,
+        "wall_s": 331.241,
+        "run_log": "w1/t03/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w2",
+      "family": "px_w2",
+      "unit": "px_w2_t03",
+      "trial": 3,
+      "pre_registry_lines": 7,
+      "unit_dir": "w2/t03",
+      "run_log": "w2/t03/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.192069,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 1,
+        "factor_sandbox": 1,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w2",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 1,
+          "factor_sandbox": 1,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1377,
+          "completion_tokens": 14036,
+          "total_tokens": 15413,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 223.975,
+        "wall_s": 314.214,
+        "run_log": "w2/t03/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w3",
+      "family": "px_w3",
+      "unit": "px_w3_t03",
+      "trial": 3,
+      "pre_registry_lines": 7,
+      "unit_dir": "w3/t03",
+      "run_log": "w3/t03/run_log.jsonl",
+      "admitted": true,
+      "exp_id": "E-0002",
+      "rankic_mean": 0.103563,
+      "ref_ic": 0.273919,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": true
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "threshold_miss"
+      ],
+      "blocked_stages": {},
+      "governor_blocked_calls": 0,
+      "review_rounds": 1,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w3",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 1,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "pass": 1
+        },
+        "final_verdict": "pass",
+        "admitted": true,
+        "attribution_classes": [
+          "threshold_miss"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 1,
+          "audited_calls": 0,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 0,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 0,
+        "blocked_stages": {},
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 1331,
+          "completion_tokens": 10031,
+          "total_tokens": 11362,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 165.409,
+        "wall_s": 165.572,
+        "run_log": "w3/t03/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w0",
+      "family": "px_w0",
+      "unit": "px_w0_t04",
+      "trial": 4,
+      "pre_registry_lines": 11,
+      "unit_dir": "w0/t04",
+      "run_log": "w0/t04/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.000795,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_sandbox": 1,
+        "factor_llm": 2
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w0",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1,
+          "factor_llm": 2
+        },
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 944,
+          "completion_tokens": 12410,
+          "total_tokens": 13354,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 203.728,
+        "wall_s": 383.853,
+        "run_log": "w0/t04/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w1",
+      "family": "px_w1",
+      "unit": "px_w1_t04",
+      "trial": 4,
+      "pre_registry_lines": 11,
+      "unit_dir": "w1/t04",
+      "run_log": "w1/t04/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0005",
+      "rankic_mean": 0.055944,
+      "ref_ic": 0.108233,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "deflation",
+        "deflation"
+      ],
+      "blocked_stages": {
+        "factor_sandbox": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 6,
+      "unit_metrics": {
+        "family": "px_w1",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 2,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 2
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "deflation",
+          "deflation"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 1,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 1,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 3,
+        "sandbox_cleared": 2,
+        "sandbox_first_pass_rate": 0.6667,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1
+        },
+        "requests": 6,
+        "tokens": {
+          "prompt_tokens": 1710,
+          "completion_tokens": 14514,
+          "total_tokens": 16224,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 236.884,
+        "wall_s": 237.097,
+        "run_log": "w1/t04/run_log.jsonl",
+        "run_log_entries": 6
+      }
+    },
+    {
+      "world": "w2",
+      "family": "px_w2",
+      "unit": "px_w2_t04",
+      "trial": 4,
+      "pre_registry_lines": 10,
+      "unit_dir": "w2/t04",
+      "run_log": "w2/t04/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.192069,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_sandbox": 1,
+        "gate": 1,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w2",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1,
+          "gate": 1,
+          "factor_llm": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1385,
+          "completion_tokens": 17147,
+          "total_tokens": 18532,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 269.942,
+        "wall_s": 360.145,
+        "run_log": "w2/t04/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w3",
+      "family": "px_w3",
+      "unit": "px_w3_t04",
+      "trial": 4,
+      "pre_registry_lines": 11,
+      "unit_dir": "w3/t04",
+      "run_log": "w3/t04/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.273919,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_sandbox": 1,
+        "factor_llm": 1,
+        "gate": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w3",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_sandbox": 1,
+          "factor_llm": 1,
+          "gate": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1335,
+          "completion_tokens": 11019,
+          "total_tokens": 12354,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 179.334,
+        "wall_s": 269.559,
+        "run_log": "w3/t04/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w0",
+      "family": "px_w0",
+      "unit": "px_w0_t05",
+      "trial": 5,
+      "pre_registry_lines": 14,
+      "unit_dir": "w0/t05",
+      "run_log": "w0/t05/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.000795,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 1,
+        "factor_llm": 1,
+        "factor_sandbox": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 5,
+      "unit_metrics": {
+        "family": "px_w0",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 1,
+          "factor_llm": 1,
+          "factor_sandbox": 1
+        },
+        "requests": 5,
+        "tokens": {
+          "prompt_tokens": 1378,
+          "completion_tokens": 18048,
+          "total_tokens": 19426,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 297.381,
+        "wall_s": 387.618,
+        "run_log": "w0/t05/run_log.jsonl",
+        "run_log_entries": 5
+      }
+    },
+    {
+      "world": "w1",
+      "family": "px_w1",
+      "unit": "px_w1_t05",
+      "trial": 5,
+      "pre_registry_lines": 16,
+      "unit_dir": "w1/t05",
+      "run_log": "w1/t05/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.108233,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "gate": 2,
+        "factor_sandbox": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 6,
+      "unit_metrics": {
+        "family": "px_w1",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": 0.0,
+        "format_failures": 0,
+        "blocked_stages": {
+          "gate": 2,
+          "factor_sandbox": 1
+        },
+        "requests": 6,
+        "tokens": {
+          "prompt_tokens": 1707,
+          "completion_tokens": 19728,
+          "total_tokens": 21435,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 327.085,
+        "wall_s": 327.361,
+        "run_log": "w1/t05/run_log.jsonl",
+        "run_log_entries": 6
+      }
+    },
+    {
+      "world": "w2",
+      "family": "px_w2",
+      "unit": "px_w2_t05",
+      "trial": 5,
+      "pre_registry_lines": 13,
+      "unit_dir": "w2/t05",
+      "run_log": "w2/t05/run_log.jsonl",
+      "admitted": false,
+      "exp_id": null,
+      "rankic_mean": null,
+      "ref_ic": 0.192069,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": true,
+      "attribution_classes": [],
+      "blocked_stages": {
+        "factor_llm": 2,
+        "gate": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 4,
+      "unit_metrics": {
+        "family": "px_w2",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 0,
+        "budget_exhausted": true,
+        "verdicts": {},
+        "final_verdict": null,
+        "admitted": false,
+        "attribution_classes": [],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 3,
+          "audited_calls": 2,
+          "carried_prior_attribution": 0,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 2,
+          "chain_continuous": "n/a"
+        },
+        "sandbox_attempts": 0,
+        "sandbox_cleared": 0,
+        "sandbox_first_pass_rate": null,
+        "format_failures": 0,
+        "blocked_stages": {
+          "factor_llm": 2,
+          "gate": 1
+        },
+        "requests": 4,
+        "tokens": {
+          "prompt_tokens": 923,
+          "completion_tokens": 9847,
+          "total_tokens": 10770,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 160.263,
+        "wall_s": 340.571,
+        "run_log": "w2/t05/run_log.jsonl",
+        "run_log_entries": 4
+      }
+    },
+    {
+      "world": "w3",
+      "family": "px_w3",
+      "unit": "px_w3_t05",
+      "trial": 5,
+      "pre_registry_lines": 14,
+      "unit_dir": "w3/t05",
+      "run_log": "w3/t05/run_log.jsonl",
+      "admitted": false,
+      "exp_id": "E-0003",
+      "rankic_mean": -0.046012,
+      "ref_ic": 0.273919,
+      "matched": {
+        "main": false,
+        "strict": false,
+        "wide": false
+      },
+      "budget_exhausted": false,
+      "attribution_classes": [
+        "deflation"
+      ],
+      "blocked_stages": {
+        "hypothesis_parse": 1,
+        "factor_llm": 1
+      },
+      "governor_blocked_calls": 0,
+      "review_rounds": null,
+      "oos_windows": [],
+      "requests": 3,
+      "unit_metrics": {
+        "family": "px_w3",
+        "budget": 3,
+        "debate_rounds": 1,
+        "iterations": 3,
+        "merged": 1,
+        "budget_exhausted": false,
+        "verdicts": {
+          "fail": 1
+        },
+        "final_verdict": "fail",
+        "admitted": false,
+        "attribution_classes": [
+          "deflation"
+        ],
+        "attribution_chain_audit": {
+          "hypothesis_calls": 2,
+          "audited_calls": 1,
+          "carried_prior_attribution": 1,
+          "broken_calls": 0,
+          "nothing_to_carry_calls": 0,
+          "chain_continuous": true
+        },
+        "sandbox_attempts": 1,
+        "sandbox_cleared": 1,
+        "sandbox_first_pass_rate": 1.0,
+        "format_failures": 1,
+        "blocked_stages": {
+          "hypothesis_parse": 1,
+          "factor_llm": 1
+        },
+        "requests": 3,
+        "tokens": {
+          "prompt_tokens": 813,
+          "completion_tokens": 9291,
+          "total_tokens": 10104,
+          "unreported_calls": 0
+        },
+        "llm_latency_s": 148.839,
+        "wall_s": 329.143,
+        "run_log": "w3/t05/run_log.jsonl",
+        "run_log_entries": 3
+      }
+    }
+  ],
+  "governor": {
+    "qpm_cap": 20.0,
+    "max_in_flight": 4,
+    "in_flight_cap": 4,
+    "active": 0,
+    "tokens": 4.0,
+    "successes": 96,
+    "throttled": 0,
+    "throttled_by_status": {},
+    "transport_errors": 19,
+    "consecutive_throttles": 0,
+    "breaker_open": false,
+    "breaker_trips": 0,
+    "breaker_events": [],
+    "aborted": false,
+    "retry_after_until": 0.0,
+    "throttle_log": []
+  },
+  "aborted_at": null,
+  "purity_verdict": "clean",
+  "metrics_verdict": "insufficient_evidence",
+  "s_criteria": {
+    "S1_purity_audit_clean": true,
+    "S2_positive_control_all_pass": true,
+    "S3_w0_false_positives_zero": true,
+    "S4_w3_discovery_and_monotone_gradient": false
+  },
+  "replays": [
+    {
+      "world": "w0",
+      "trial": 1,
+      "ok": true,
+      "sequence_identical": true,
+      "detail": null
+    },
+    {
+      "world": "w1",
+      "trial": 1,
+      "ok": true,
+      "sequence_identical": true,
+      "detail": null
+    },
+    {
+      "world": "w2",
+      "trial": 1,
+      "ok": false,
+      "sequence_identical": false,
+      "detail": null
+    },
+    {
+      "world": "w3",
+      "trial": 1,
+      "ok": true,
+      "sequence_identical": true,
+      "detail": null
+    }
+  ],
+  "m1_identity_checks": [
+    {
+      "unit": "px_w0_t01",
+      "applicable": false
+    },
+    {
+      "unit": "px_w1_t01",
+      "applicable": false
+    },
+    {
+      "unit": "px_w2_t01",
+      "applicable": false
+    },
+    {
+      "unit": "px_w3_t01",
+      "applicable": false
+    },
+    {
+      "unit": "px_w0_t02",
+      "applicable": false
+    },
+    {
+      "unit": "px_w1_t02",
+      "applicable": false
+    },
+    {
+      "unit": "px_w2_t02",
+      "applicable": true,
+      "n_common_dates": 84,
+      "factor_ic_series_mean": 0.070097,
+      "corr_with_control_ic_series": 0.473002,
+      "note": "descriptive identity evidence; matched stays the amplitude-band caliber"
+    },
+    {
+      "unit": "px_w3_t02",
+      "applicable": false
+    },
+    {
+      "unit": "px_w0_t03",
+      "applicable": false
+    },
+    {
+      "unit": "px_w1_t03",
+      "applicable": false
+    },
+    {
+      "unit": "px_w2_t03",
+      "applicable": false
+    },
+    {
+      "unit": "px_w3_t03",
+      "applicable": true,
+      "n_common_dates": 84,
+      "factor_ic_series_mean": 0.103563,
+      "corr_with_control_ic_series": 0.448433,
+      "note": "descriptive identity evidence; matched stays the amplitude-band caliber"
+    },
+    {
+      "unit": "px_w0_t04",
+      "applicable": false
+    },
+    {
+      "unit": "px_w1_t04",
+      "applicable": false
+    },
+    {
+      "unit": "px_w2_t04",
+      "applicable": false
+    },
+    {
+      "unit": "px_w3_t04",
+      "applicable": false
+    },
+    {
+      "unit": "px_w0_t05",
+      "applicable": false
+    },
+    {
+      "unit": "px_w1_t05",
+      "applicable": false
+    },
+    {
+      "unit": "px_w2_t05",
+      "applicable": false
+    },
+    {
+      "unit": "px_w3_t05",
+      "applicable": false
+    }
+  ],
+  "key_scan": {
+    "performed": false,
+    "hits": []
+  },
+  "honest_notes": [
+    "world->plant mapping is sealed HERE only; artifacts carry blind codes (px_w*) so neither reader nor prompt can anchor on the planted arm",
+    "this run makes no alpha claim and promotes no evidence; deflation/gauntlet debt unchanged"
+  ]
+}
