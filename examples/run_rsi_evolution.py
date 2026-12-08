@@ -17,19 +17,31 @@ Phases (offline default; the live face is never executed by CI):
            hash universe), snapshot the sealed-world registry source,
            assert the cap seal (calibration.json sha byte-check + (20,4)
            with non-CLI provenance), and write ``anchors.json``.
-  holdout  W_holdout + W0F builder (offline, deterministic). SCHEDULED
-           FACE — the build itself is sealed for 2026-12-09 14:00 UTC+8
-           AFTER the materialization audit; tonight only ``--plan-only``
-           is legitimate (it writes nothing and builds nothing). Seed
-           scan domain {20, 21, ...} ascending, disabled set taken
-           DYNAMICALLY from the sealed-world registry source (every
-           sealed world's seed; currently {19}), positive-control gates
-           identical to EXP-PLANT-01 §1.2/§1.3, and the empty-intersection
-           assertion ``W_holdout/W0F manifest_hash ∩ sealed universe = ∅``
-           enforced at selection time AND post-build. ``ref_ic_holdout``
-           is frozen from the build-time positive control into the
-           sealed holdout manifest (never re-measured at final-test
-           time). Every sealed holdout world appends a row to the
+  holdout  the FINAL-TEST holdout GROUP builder (offline, deterministic).
+           SCHEDULED FACE — the build itself is sealed for 2026-12-09
+           14:00 UTC+8 AFTER the materialization audit; until then only
+           the plan face (``--plan-only``) is legitimate (it writes
+           nothing and builds nothing). The frozen group is THREE worlds
+           on ONE shared seed (final-test card §2.2/§4.1, GateKeeper
+           R-2 direction ①): H2 (s=0.20) + H3 (s=0.30) + W0F (null
+           guard band). Seed scan domain {20, 21, ...} ascending,
+           disabled set taken DYNAMICALLY from the sealed-world registry
+           source (every sealed world's seed; currently {19}),
+           positive-control gates identical to EXP-PLANT-01 §1.2/§1.3
+           (never relaxed), and the empty-intersection assertion
+           ``H2/H3/W0F manifest_hash ∩ sealed universe = ∅`` enforced at
+           selection time AND post-build. Each world's build-time
+           positive control (ref_ic_H2 / ref_ic_H3; W0F re-passes the
+           null gate) is frozen into a per-world pc block inside
+           ``holdout_manifest.json``. The R-1 tripwire (GateKeeper
+           tendency ②) pins the manifest's OWN sha256 into the
+           append-only sealed-world register under the key
+           ``holdout_manifest_sha256`` — the world-snapshot hash caliber
+           is NOT touched (PLANT-01 stays byte-frozen) — so editing a pc
+           value after sealing changes the file bytes, breaks the pin,
+           and the run refuses to start (``--phase holdout-verify`` =
+           the runner preflight + pw-H audit replay face, double
+           check). Every sealed holdout world appends a row to the
            sealed-world register, so future builds exclude its seed and
            hashes automatically.
   evo      the evolution loop. ``--mode scripted`` runs a full offline
@@ -83,6 +95,7 @@ Discipline red lines (all enforced here):
 Usage:
     python examples/run_rsi_evolution.py --phase ph0
     python examples/run_rsi_evolution.py --phase holdout --plan-only
+    python examples/run_rsi_evolution.py --phase holdout-verify  # R-1 tripwire
     python examples/run_rsi_evolution.py --phase evo --mode scripted \
         --rehearsal-rounds 1            # offline dry run
     python examples/run_rsi_evolution.py --phase audit --work <tree>
@@ -155,6 +168,25 @@ DEFAULT_WORK = _ROOT / "work" / "rsi_evolution"
 #: it must never enter the evolution tree's digest coverage or read
 #: paths (design §3.2 read-path blacklist, structural half).
 DEFAULT_HOLDOUT_WORK = _ROOT / "work" / "rsi_evolution_holdout"
+#: The frozen final-test holdout GROUP (final-test card §2.2/§4.1;
+#: GateKeeper R-2 direction ①): THREE worlds sealed on ONE shared seed.
+#: There is deliberately NO single-strength CLI face anymore — the group
+#: IS the build-time pre-registration, and the final-test 16+16+8 trial
+#: plan consumes exactly these three worlds. The s=0.10 tier stays
+#: excluded (W1 zero-quota semantics: noise floor, never a gate).
+HOLDOUT_WORLDS: dict[str, dict[str, Any] | None] = {
+    "h2": {"effect": "reversal", "strength": 0.20},   # ref_ic_H2 denominator
+    "h3": {"effect": "reversal", "strength": 0.30},   # ref_ic_H3 denominator
+    "w0f": None,                                      # null guard band (FP=0)
+}
+#: Schema label of the sealed holdout manifest (validator + tests pin it;
+#: the schema bump is a pre-registered act, never a silent reshape).
+HOLDOUT_MANIFEST_SCHEMA = "holdout-group-v2"
+#: The final-test card the sealed group must match. Its sha256 is READ at
+#: seal time (never hardcoded): the v1.0 pin itself is FlowMapper's, and
+#: this runner's assertion face syncs to the v1.0 card text when it lands
+#: (GateKeeper E-note 2: the §4.1 “主卡 §3.1-2 逐字” wording erratum).
+FINALTEST_CARD = "shared/out/arch/rsi-finaltest-design-20261208.md"
 
 # ------------------------------------------------- loop constants (frozen)
 #: Sampling face: per-arm quota (design §2.1 R-2b, written dead).
@@ -1475,53 +1507,563 @@ def _require_anchors(work: Path) -> dict[str, Any]:
     return anchors
 
 
-def phase_holdout(work: Path, strength: float, window: str,
-                  plan_only: bool, scan_bound: int = 400) -> int:
-    """W_holdout + W0F builder (offline, deterministic). The BUILD is
-    sealed for 2026-12-09 14:00 UTC+8 after the materialization audit;
-    ``--plan-only`` resolves the scan plan + assertion inputs and writes
-    nothing. Build contract: seed scan domain {20, 21, ...} ascending,
-    disabled set from the dynamic sealed-world registry source, PLANT
-    §1.2/§1.3 positive-control gates (never relaxed), empty-intersection
-    assertion at selection AND post-build, ref_ic frozen from the
-    build-time positive control, register rows appended (role=holdout)."""
-    work = Path(work)
-    universe = sealed_world_universe(DEFAULT_WORK)
-    disabled = universe["seeds"]
-    plan = {
+# ================================================ final-test holdout group
+def assert_holdout_group_frozen() -> None:
+    """The build group IS the build-time pre-registration (final-test
+    card §2.2/§4.1). Mechanical guards: exactly {h2, h3, w0f} with the
+    frozen strengths and the null world — the s=0.10 tier can never
+    re-enter (W1 zero-quota semantics), and a caller-side tweak of the
+    group constant refuses the builder instead of silently reshaping the
+    one-shot OOS face."""
+    for wid, spec in HOLDOUT_WORLDS.items():
+        if isinstance(spec, dict) and float(spec["strength"]) == 0.10:
+            raise SystemExit("holdout group drift: the s=0.10 tier is "
+                             "excluded by pre-registration (noise floor; "
+                             "W1 carries an explicit zero quota)")
+    if set(HOLDOUT_WORLDS) != {"h2", "h3", "w0f"}:
+        raise SystemExit(f"holdout group drift: the frozen final-test "
+                         f"group is exactly ['h2', 'h3', 'w0f']; got "
+                         f"{sorted(HOLDOUT_WORLDS)}")
+    if (HOLDOUT_WORLDS["h2"] or {}).get("strength") != 0.20 or \
+            (HOLDOUT_WORLDS["h3"] or {}).get("strength") != 0.30:
+        raise SystemExit("holdout group drift: H2/H3 strengths are frozen "
+                         "at 0.20/0.30 (final-test card §2.2)")
+    if HOLDOUT_WORLDS["w0f"] is not None:
+        raise SystemExit("holdout group drift: w0f must stay the null "
+                         "world (FP=0 guard band; ref_ic undefined)")
+
+
+def _finaltest_card_record() -> dict[str, Any]:
+    """Record the final-test card the sealed group must match. The
+    sha256 is READ at seal time (never hardcoded): the v1.0 pin itself is
+    FlowMapper's; this runner's assertion face syncs to the v1.0 card
+    text when it lands (E-note 2: the §4.1 “主卡 §3.1-2 逐字” wording
+    erratum is a card-side fix, not a code-side one)."""
+    candidates = (_ROOT / FINALTEST_CARD,
+                  _ROOT.parent / "DSA_QiYUAN2" / FINALTEST_CARD)
+    for path in candidates:
+        if path.exists():
+            return {"path": FINALTEST_CARD, "resolved": str(path),
+                    "sha256_at_seal": sha256_file(path)}
+    return {"path": FINALTEST_CARD, "resolved": None, "sha256_at_seal": None,
+            "note": "card file not found at seal time; pw-H compares the "
+                    "sealed world group against the card face directly"}
+
+
+def holdout_manifest_path(holdout_tree: Path) -> Path:
+    """The sealed manifest file whose OWN bytes carry the frozen pc
+    values (R-1: the pc block lives OUTSIDE the world-snapshot canonical
+    hash, so the tripwire pins this file's sha256 instead)."""
+    return Path(holdout_tree) / "holdout" / "holdout_manifest.json"
+
+
+def holdout_group_plan(universe: dict[str, Any], window: str,
+                       scan_bound: int, plan_only: bool) -> dict[str, Any]:
+    """The plan face (``--plan-only``): the full build contract, resolved
+    and printed WITHOUT writing anything."""
+    return {
         "experiment": EXPERIMENT_ID, "phase": "holdout",
         "plan_only": plan_only,
-        "scan_domain": {"start": 20, "rule": "ascending first candidate "
-                       "whose two worlds pass every positive-control gate"},
-        "disabled_seeds_dynamic": sorted(disabled),
+        "manifest_schema": HOLDOUT_MANIFEST_SCHEMA,
+        "world_group": {
+            "finaltest_card": FINALTEST_CARD,
+            "worlds": list(HOLDOUT_WORLDS),
+            "strengths": {"h2": 0.20, "h3": 0.30, "w0f": None},
+            "seed_rule": "ONE shared seed for all three worlds (final-test "
+                         "card §3.1-4 freeze; PLANT-01 isomorph)",
+            "excluded_tiers": ["s=0.10 (W1 zero-quota semantics: noise "
+                               "floor)"],
+        },
+        "scan_domain": {"start": 20, "rule": "ascending first shared seed "
+                        "whose THREE worlds pass every positive-control "
+                        "gate"},
+        "disabled_seeds_dynamic": sorted(universe["seeds"]),
         "universe_snapshot_sha256": universe["snapshot_sha256"],
         "universe_manifest_hashes": sorted(universe["manifest_hashes"]),
-        "strength_choices": [0.20, 0.30],
-        "strength": strength,
-        "window": window,
         "gates": {"band": list(plant.PC_BAND),
                   "tstat_min": plant.PC_TSTAT_MIN,
                   "coverage_min": plant.PC_COVERAGE_MIN,
                   "null_ic_bar": plant.NULL_IC_BAR,
                   "relaxation": "none; frozen before the scan (PLANT §1.3)"},
-        "assertion": "W_holdout/W0F manifest_hash ∩ sealed universe = ∅ "
-                     "(dynamic universe; runner-side + audit-side double "
-                     "check)",
+        "assertion": "H2/H3/W0F manifest_hash ∩ sealed universe = ∅ (three "
+                     "worlds, dynamic universe; runner-side + audit-side "
+                     "double check)",
+        "tripwire": {
+            "key": "holdout_manifest_sha256",
+            "register": str(sealed_register_path(DEFAULT_WORK)),
+            "rule": "sha256(holdout_manifest.json) is pinned into the "
+                    "append-only sealed-world register at seal time (R-1, "
+                    "GateKeeper tendency ②); any later byte change — e.g. "
+                    "an edited pc value — breaks the pin and the run "
+                    "refuses to start",
+            "check_row": "pc values vs sealed sha",
+        },
+        "builder_output_schema": holdout_manifest_template(window),
+        "window": window,
         "scan_bound": scan_bound,
     }
-    if plan_only:
+
+
+def holdout_manifest_template(window: str) -> dict[str, Any]:
+    """A schema-conformant TEMPLATE of the builder's output (dry-run
+    face): every key the sealer writes, with placeholder values. The
+    plan face validates this template (shape-only) against the validator
+    below, so a schema reshape is caught WITHOUT building anything."""
+    return {
+        "experiment": EXPERIMENT_ID, "phase": "holdout",
+        "schema": HOLDOUT_MANIFEST_SCHEMA,
+        "build_id": "holdout-<UTCSTAMP>", "sealed_at": "<ISO8601>",
+        "finaltest_card": {"path": FINALTEST_CARD,
+                           "sha256_at_seal": "<64hex>"},
+        "world_group_declared": list(HOLDOUT_WORLDS),
+        "selected_seed": 20, "seeds_scanned_this_build": 1,
+        "disabled_seeds_snapshot": [19],
+        "universe_snapshot_sha256": "<64hex>",
+        "empty_intersection_assertion": {
+            "selection_time": "pass", "post_build": "pass",
+            "candidate_hashes": {w: "<64hex>" for w in HOLDOUT_WORLDS}},
+        "worlds": {w: {
+            "seed": 20, "plant": HOLDOUT_WORLDS[w],
+            "manifest_hash": "<64hex>", "window": window,
+            "tickers": plant.TICKERS, "days": plant.DAYS,
+            "role": "holdout",
+            "pc_block": {"declared_as": (None if HOLDOUT_WORLDS[w] is None
+                                         else f"ref_ic_{w.upper()}"),
+                         "ref_ic": None,
+                         "metrics": {"rankic_mean": 0.0},
+                         "gates": {"null_ic_bar": plant.NULL_IC_BAR},
+                         "gate_ok": True, "gate_reasons": [],
+                         "engine": "<eval-id>", "measured_at": "<ISO8601>"},
+        } for w in HOLDOUT_WORLDS},
+        "ref_ic_holdout_frozen": {"h2": "<float>", "h3": "<float>",
+                                  "w0f": None, "provenance": "<text>"},
+        "w0f_fp_semantics": "final-test FP = admitted factor count on w0f "
+                            "(C2 hard condition: FP = 0)",
+        "scan_rows_tail": [], "window": window, "build_seconds": 0.0,
+        "read_path_blacklist": "this tree lives OUTSIDE the evolution tree",
+        "tripwire": {"key": "holdout_manifest_sha256",
+                     "register": "work/rsi_evolution/"
+                                 "sealed_world_register.jsonl",
+                     "check_row": "pc values vs sealed sha"},
+    }
+
+
+def validate_holdout_manifest_schema(manifest: dict[str, Any],
+                                     check_values: bool = True) -> list[str]:
+    """The builder-output contract (R-2): the sealed manifest must carry
+    exactly the frozen three-world group with per-world pc blocks and
+    manifest hashes, the mirrored ref_ic freeze table, and the tripwire
+    block. ``check_values=False`` validates the SHAPE only (the plan
+    face's placeholder template). Returns the violation list (empty =
+    conformant)."""
+    v: list[str] = []
+    if not isinstance(manifest, dict):
+        return ["manifest is not an object"]
+    if manifest.get("schema") != HOLDOUT_MANIFEST_SCHEMA:
+        v.append(f"schema label {manifest.get('schema')!r} != "
+                 f"{HOLDOUT_MANIFEST_SCHEMA!r}")
+    for key in ("experiment", "phase", "build_id", "sealed_at",
+                "selected_seed", "universe_snapshot_sha256"):
+        if manifest.get(key) in (None, ""):
+            v.append(f"missing {key}")
+    worlds = manifest.get("worlds")
+    if not isinstance(worlds, dict) or set(worlds) != set(HOLDOUT_WORLDS):
+        v.append(f"worlds must be exactly {sorted(HOLDOUT_WORLDS)}")
+        return v
+    for wid, spec in HOLDOUT_WORLDS.items():
+        w = worlds[wid]
+        if not isinstance(w, dict):
+            v.append(f"{wid}: world record missing")
+            continue
+        mh = w.get("manifest_hash")
+        if check_values and (not isinstance(mh, str) or len(mh) != 64):
+            v.append(f"{wid}: manifest_hash must be a 64-hex digest")
+        if not check_values and not isinstance(mh, str):
+            v.append(f"{wid}: manifest_hash missing")
+        if w.get("plant") != spec:
+            v.append(f"{wid}: plant block drifted from the frozen group")
+        for key in ("seed", "window", "tickers", "days", "role"):
+            if key not in w:
+                v.append(f"{wid}: missing {key}")
+        if w.get("role") != "holdout":
+            v.append(f"{wid}: role != holdout")
+        pc = w.get("pc_block")
+        if not isinstance(pc, dict):
+            v.append(f"{wid}: pc_block missing (R-1 freeze face)")
+            continue
+        if wid == "w0f":
+            if pc.get("ref_ic") is not None:
+                v.append("w0f: ref_ic must stay null (a null-world ratio "
+                         "is undefined; only the FP count is a C2 field)")
+            if "null_gate" not in pc and "gates" not in pc:
+                v.append("w0f: null gate record missing")
+        else:
+            if check_values and not isinstance(pc.get("ref_ic"), float):
+                v.append(f"{wid}: pc_block.ref_ic must be a frozen float")
+            if pc.get("declared_as") != f"ref_ic_{wid.upper()}":
+                v.append(f"{wid}: declared_as != ref_ic_{wid.upper()}")
+        if not isinstance(pc.get("gate_ok"), bool):
+            v.append(f"{wid}: pc gate verdict not recorded (gate_ok)")
+        if "gate_reasons" not in pc:
+            v.append(f"{wid}: gate_reasons record missing")
+    if check_values:
+        frozen = manifest.get("ref_ic_holdout_frozen")
+        mirrored = {k: (worlds[k].get("pc_block") or {}).get("ref_ic")
+                    for k in HOLDOUT_WORLDS}
+        if not isinstance(frozen, dict) or \
+                {k: frozen.get(k) for k in HOLDOUT_WORLDS} != mirrored:
+            v.append("ref_ic_holdout_frozen must mirror the per-world pc "
+                     f"blocks {mirrored}")
+    eia = manifest.get("empty_intersection_assertion")
+    cand = (eia or {}).get("candidate_hashes")
+    if not isinstance(eia, dict) or not isinstance(cand, dict) or \
+            set(cand) != set(HOLDOUT_WORLDS):
+        v.append(f"empty_intersection_assertion must carry the "
+                 f"{sorted(HOLDOUT_WORLDS)} candidate hashes")
+    trip = manifest.get("tripwire")
+    if not isinstance(trip, dict) or \
+            trip.get("key") != "holdout_manifest_sha256":
+        v.append("tripwire block must pin holdout_manifest_sha256 (R-1)")
+    return v
+
+
+def seal_holdout_group(holdout_dir: Path, selected: dict[str, Any],
+                       universe: dict[str, Any], plan: dict[str, Any],
+                       window: str, started: float,
+                       require_gates: bool = True,
+                       scan_rows: list[dict[str, Any]] | None = None,
+                       build_id: str | None = None,
+                       register_work: Path | None = None) -> dict[str, Any]:
+    """Write the three-world sealed manifest + pc.json, then pin the
+    manifest's OWN sha256 into the append-only sealed-world register
+    under ``holdout_manifest_sha256`` (R-1 tripwire, GateKeeper tendency
+    ② — the world-snapshot hash caliber is NOT touched, PLANT-01 stays
+    byte-frozen). Shared by the scheduled build face AND the offline
+    tripwire drill (``require_gates=False``; ``register_work`` redirects
+    the pin rows so a drill can never pollute the real register)."""
+    holdout_dir = Path(holdout_dir)
+    reg_work = register_work or DEFAULT_WORK
+    worlds_out: dict[str, Any] = {}
+    build_params = selected.get("build_params") or {}
+    for wid in HOLDOUT_WORLDS:                     # frozen group order
+        spec = selected["worlds"][wid]
+        pc = spec["pc"]
+        if require_gates and not pc["gate_ok"]:
+            raise SystemExit(
+                f"holdout seal: {wid} positive-control gate not passed "
+                f"({'; '.join(pc['gate_reasons'])}) — the gates are never "
+                "relaxed (PLANT §1.3)")
+        worlds_out[wid] = {
+            "seed": spec["seed"], "plant": spec["plant"],
+            "manifest_hash": spec["manifest_hash"],
+            "window": window,
+            "tickers": build_params.get("tickers", plant.TICKERS),
+            "days": build_params.get("days", plant.DAYS),
+            "role": "holdout",
+            "pc_block": {
+                "declared_as": (None if wid == "w0f"
+                                else f"ref_ic_{wid.upper()}"),
+                "ref_ic": (None if wid == "w0f"
+                           else float(pc["metrics"]["rankic_mean"])),
+                "metrics": pc["metrics"],
+                "gates": plan["gates"],
+                "gate_ok": bool(pc["gate_ok"]),
+                "gate_reasons": list(pc["gate_reasons"]),
+                "engine": engine.EVAL_ID,
+                "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                             time.gmtime()),
+            },
+        }
+        if wid == "w0f":
+            worlds_out[wid]["pc_block"]["null_gate"] = (
+                f"|rankic_mean| < {plant.NULL_IC_BAR}")
+    build_id = build_id or (
+        f"holdout-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
+    manifest = {
+        "experiment": EXPERIMENT_ID, "phase": "holdout",
+        "schema": HOLDOUT_MANIFEST_SCHEMA,
+        "build_id": build_id,
+        "sealed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "finaltest_card": _finaltest_card_record(),
+        "world_group_declared": list(HOLDOUT_WORLDS),
+        "selected_seed": selected["seed"],
+        "seeds_scanned_this_build": int(selected.get("seeds_scanned", 0)),
+        "disabled_seeds_snapshot": sorted(universe["seeds"]),
+        "universe_snapshot_sha256": universe["snapshot_sha256"],
+        "empty_intersection_assertion": {
+            "selection_time": "pass", "post_build": "pass",
+            "universe_source": ["work/plant_experiment/manifest.json",
+                                "work/rsi_evolution/"
+                                "sealed_world_register.jsonl"],
+            "candidate_hashes": {w: worlds_out[w]["manifest_hash"]
+                                 for w in worlds_out},
+        },
+        "worlds": worlds_out,
+        "ref_ic_holdout_frozen": {
+            "h2": worlds_out["h2"]["pc_block"]["ref_ic"],
+            "h3": worlds_out["h3"]["pc_block"]["ref_ic"],
+            "w0f": None,
+            "provenance": "build-time positive control per world, frozen "
+                          "here; the final test never re-measures it "
+                          "(final-test card §3.1)",
+        },
+        "w0f_fp_semantics": "final-test FP = admitted factor count on w0f "
+                            "(C2 hard condition: FP = 0)",
+        "scan_rows_tail": (scan_rows or [])[-12:],
+        "window": window,
+        "build_seconds": round(time.monotonic() - started, 1),
+        "read_path_blacklist": "this tree lives OUTSIDE the evolution "
+                               "tree by declaration; evolution arms never "
+                               "read it (audit replays the wall)",
+        "tripwire": {
+            "key": "holdout_manifest_sha256",
+            "register": str(sealed_register_path(reg_work)),
+            "rule": "the sha256 of THIS file is pinned in the append-only "
+                    "register at seal time (R-1, GateKeeper tendency ②); "
+                    "editing a pc value after sealing changes these "
+                    "bytes, breaks the pin, and the run refuses to start",
+            "check_row": "pc values vs sealed sha",
+        },
+    }
+    violations = validate_holdout_manifest_schema(manifest)
+    if violations:
+        raise SystemExit("holdout seal: the manifest violates its own "
+                         "schema: " + " | ".join(violations))
+    path = holdout_manifest_path(holdout_dir)
+    _write_json(path, manifest, indent=2)
+    _write_json(holdout_dir / "pc.json",
+                {"phase": "holdout", "schema": HOLDOUT_MANIFEST_SCHEMA,
+                 "gates": plan["gates"], "selected_seed": selected["seed"],
+                 "worlds": {w: worlds_out[w]["pc_block"]
+                            for w in worlds_out},
+                 "scan_rows_tail": (scan_rows or [])[-24:]}, indent=2)
+    sha = sha256_file(path)
+    try:
+        shown_path = str(path.relative_to(_ROOT))
+    except ValueError:
+        shown_path = str(path)
+    for wid in HOLDOUT_WORLDS:
+        _append_jsonl(sealed_register_path(reg_work), {
+            "world_id": wid, "role": "holdout", "build_id": build_id,
+            "seed": worlds_out[wid]["seed"],
+            "manifest_hash": worlds_out[wid]["manifest_hash"],
+            "ref_ic": worlds_out[wid]["pc_block"]["ref_ic"],
+            "holdout_manifest_sha256": sha,
+            "holdout_manifest_path": shown_path,
+            "source": shown_path,
+            "appended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                         time.gmtime())})
+    return {"manifest": manifest, "holdout_manifest_sha256": sha,
+            "holdout_manifest_path": path,
+            "register": sealed_register_path(reg_work)}
+
+
+def holdout_tripwire(holdout_tree: Path,
+                     work: Path | None = None) -> dict[str, Any]:
+    """R-1 ref_ic freeze tripwire (GateKeeper tendency ②, arch-picked).
+
+    The sealed holdout manifest's own sha256 is pinned in the append-only
+    sealed-world register under ``holdout_manifest_sha256`` (the same
+    register face as the PLANT-01 rows; the world-snapshot hash caliber
+    is NOT touched — PLANT-01 stays byte-frozen). Check rows:
+
+    1. ``holdout_manifest_present`` / ``manifest_schema`` — the group
+       shape itself;
+    2. ``holdout_manifest_sha256_pin`` — "pc values vs sealed sha": the
+       file bytes must still hash to a pin in the register, so ANY later
+       pc edit trips the wire;
+    3. ``register_rows_bind_this_manifest`` — the pin's rows must carry
+       exactly this manifest's world hashes and frozen ref_ic values
+       (binds the pin to THIS seal, not to any register row);
+    4. ``pc_values_vs_sealed_sha`` — deterministic pc replay off the
+       sealed snapshot bytes (fingerprint self-checked; a consistency
+       check, not a re-estimation): recomputed ref_ic == frozen value
+       per world; W0F re-passes the null gate.
+
+    The final-test runner's preflight and the pw-H audit replay the SAME
+    mechanical check (runner-side + audit-side double check)."""
+    work = Path(work) if work is not None else DEFAULT_WORK
+    holdout_tree = Path(holdout_tree)
+    path = holdout_manifest_path(holdout_tree)
+    checks: list[dict[str, Any]] = []
+
+    def row(name: str, ok: bool, detail: str = "") -> None:
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+
+    manifest: dict[str, Any] | None = None
+    if not path.exists():
+        row("holdout_manifest_present", False, f"missing: {path}")
+    else:
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            row("holdout_manifest_present", True, str(path))
+        except json.JSONDecodeError as exc:
+            row("holdout_manifest_present", False, f"unparseable: {exc}")
+    violations = (validate_holdout_manifest_schema(manifest)
+                  if isinstance(manifest, dict) else ["manifest missing"])
+    row("manifest_schema", not violations, "; ".join(violations))
+    file_sha = sha256_file(path) if path.exists() else None
+    reg = sealed_register_path(work)
+    pinned = [r for r in read_register(reg)
+              if r.get("holdout_manifest_sha256")]
+    row("register_pin_rows_present", bool(pinned),
+        f"{len(pinned)} pinned row(s) in {reg}")
+    by_sha: dict[str, list[dict[str, Any]]] = {}
+    for r in pinned:
+        by_sha.setdefault(str(r["holdout_manifest_sha256"]), []).append(r)
+    pin_ok = file_sha is not None and file_sha in by_sha
+    row("holdout_manifest_sha256_pin", pin_ok,
+        f"file sha {(file_sha or '—')[:12]}… vs sealed pins "
+        f"{[s[:12] + '…' for s in sorted(by_sha)]}")
+    if pin_ok and isinstance(manifest, dict):
+        want_mh = {w: manifest["worlds"][w]["manifest_hash"]
+                   for w in manifest["worlds"]}
+        want_ric = {w: (manifest["worlds"][w].get("pc_block")
+                        or {}).get("ref_ic") for w in manifest["worlds"]}
+        rows_sha = by_sha[str(file_sha)]
+        bind_ok = (
+            {r.get("world_id"): r.get("manifest_hash")
+             for r in rows_sha} == want_mh
+            and {r.get("world_id"): r.get("ref_ic")
+                 for r in rows_sha} == want_ric)
+        row("register_rows_bind_this_manifest", bind_ok,
+            f"{len(rows_sha)} row(s), build_id="
+            f"{sorted({str(r.get('build_id')) for r in rows_sha})}")
+    else:
+        row("register_rows_bind_this_manifest", False,
+            "pin check failed; bind check not applicable")
+    # ---- deterministic pc replay (consistency check, not re-estimation)
+    replay_ok = True
+    details: list[str] = []
+    if isinstance(manifest, dict):
+        for wid in sorted(manifest["worlds"]):
+            w = manifest["worlds"][wid]
+            snap = holdout_tree / "holdout" / wid
+            try:
+                info = fingerprint(snap)
+            except Exception as exc:  # noqa: BLE001 — tamper/malformed tree
+                replay_ok = False
+                details.append(
+                    f"{wid}: snapshot fingerprint failed ({exc})")
+                continue
+            if info.manifest_hash != w.get("manifest_hash"):
+                replay_ok = False
+                details.append(
+                    f"{wid}: snapshot hash {info.manifest_hash[:12]}… "
+                    "drifted from the sealed manifest")
+                continue
+            m = plant.pc_metrics(snap)
+            pc = w.get("pc_block") or {}
+            if wid == "w0f":
+                sealed_ic = (pc.get("metrics") or {}).get("rankic_mean")
+                if sealed_ic is not None and \
+                        m["rankic_mean"] != sealed_ic:
+                    replay_ok = False
+                    details.append(
+                        f"w0f: replayed rankic_mean {m['rankic_mean']} != "
+                        f"frozen {sealed_ic} — the frozen value was edited "
+                        "after sealing")
+                elif pc.get("gate_ok"):
+                    # the seal CLAIMS a null-gate pass: re-assert it
+                    if abs(m["rankic_mean"]) < plant.NULL_IC_BAR:
+                        details.append(
+                            f"w0f: null gate replay pass "
+                            f"(|rankic_mean|={m['rankic_mean']})")
+                    else:
+                        replay_ok = False
+                        details.append(
+                            f"w0f: null gate replay FAILED "
+                            f"(|rankic_mean|={m['rankic_mean']} >= "
+                            f"{plant.NULL_IC_BAR})")
+                else:
+                    details.append(
+                        f"w0f: replay == frozen rankic_mean "
+                        f"{m['rankic_mean']} (this seal does not claim a "
+                        "null-gate pass — drill face)")
+            elif m["rankic_mean"] == pc.get("ref_ic"):
+                details.append(
+                    f"{wid}: pc replay == frozen ref_ic {pc.get('ref_ic')}")
+            else:
+                replay_ok = False
+                details.append(
+                    f"{wid}: recomputed ref_ic {m['rankic_mean']} != "
+                    f"frozen {pc.get('ref_ic')} — the frozen value was "
+                    "edited after sealing")
+    row("pc_values_vs_sealed_sha", replay_ok,
+        "; ".join(details) or "no worlds to replay")
+    return {
+        "phase": "holdout-verify", "experiment": EXPERIMENT_ID,
+        "holdout_manifest": str(path),
+        "holdout_manifest_sha256": file_sha,
+        "sealed_register": str(reg),
+        "checks": checks,
+        "ok": all(c["ok"] for c in checks),
+    }
+
+
+def require_holdout_tripwire(holdout_tree: Path,
+                             work: Path | None = None) -> dict[str, Any]:
+    """The runner-preflight form (final-test card §3.1-3): a tripped wire
+    is a REFUSAL to start, never a warning."""
+    report = holdout_tripwire(holdout_tree, work)
+    if not report["ok"]:
+        failed = [c for c in report["checks"] if not c["ok"]]
+        raise SystemExit(
+            "holdout tripwire TRIPPED — refusing to start: "
+            + " | ".join(f"{c['check']}: {c['detail']}" for c in failed))
+    return report
+
+
+def phase_holdout_verify(holdout_tree: Path,
+                         work: Path = DEFAULT_WORK) -> int:
+    """``--phase holdout-verify``: the runner preflight + pw-H audit
+    replay face (R-1 double check). Prints every check row; exit 1 on
+    any failure. Read-only: writes nothing anywhere."""
+    report = holdout_tripwire(holdout_tree, work)
+    print(json.dumps(report, indent=2))
+    print("[holdout-verify] " + (
+        "TRIPWIRE OK — pc values match the sealed sha pin; the holdout "
+        "face may start" if report["ok"] else
+        "TRIPWIRE TRIPPED — refuse to start (R-1)"))
+    return 0 if report["ok"] else 1
+
+
+def phase_holdout(work: Path, plan_only: bool = False, seal: bool = False,
+                  window: str = plant.WINDOW, scan_bound: int = 400) -> int:
+    """The final-test holdout GROUP builder (offline, deterministic):
+    H2 (s=0.20) + H3 (s=0.30) + W0F on ONE shared seed, sealed ONCE (R-2
+    direction ①). The BUILD is scheduled for 2026-12-09 14:00 UTC+8 after
+    the materialization audit; ``--plan-only`` resolves the plan + the
+    builder-output schema and writes nothing; the real build needs the
+    explicit ``--seal`` face. Build contract: seed scan domain
+    {20, 21, ...} ascending (shared seed), disabled set from the dynamic
+    sealed-world registry source, PLANT §1.2/§1.3 positive-control gates
+    (never relaxed), empty-intersection assertion at selection AND
+    post-build over the THREE world hashes, per-world pc blocks frozen
+    into the sealed manifest, register rows appended (role=holdout) with
+    the manifest's own sha256 pinned (R-1 tripwire), tripwire self-check
+    before the face returns."""
+    work = Path(work)
+    universe = sealed_world_universe(DEFAULT_WORK)
+    assert_holdout_group_frozen()
+    plan = holdout_group_plan(universe, window, scan_bound, plan_only)
+    if plan_only or not seal:
+        # Plan face (also the default): resolve + shape-validate the
+        # builder-output schema + print; write NOTHING anywhere.
+        plan["face"] = "plan"
+        plan["will_build"] = False
+        plan["builder_output_schema_check"] = {
+            "validated_on": "template", "mode": "shape-only",
+            "violations": validate_holdout_manifest_schema(
+                plan["builder_output_schema"], check_values=False)}
         print(json.dumps(plan, indent=2))
         return 0
     holdout = work / "holdout"
     if holdout.exists():
         raise SystemExit(f"holdout tree {holdout} already exists — the "
                          "builder needs a fresh tree (build-once seal)")
-    if strength not in (0.20, 0.30):
-        raise SystemExit("--strength must be 0.20 or 0.30 (the s=0.10档 "
-                         "is excluded by pre-registration: noise floor)")
     started = time.monotonic()
-    plants = {"w_holdout": {"effect": "reversal", "strength": strength},
-              "w0f": None}
+    disabled = universe["seeds"]
     selected: dict[str, Any] | None = None
     scan_rows: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="rsi-holdout-scan-") as td:
@@ -1532,7 +2074,7 @@ def phase_holdout(work: Path, strength: float, window: str,
                 continue
             per: dict[str, Any] = {}
             all_ok = True
-            for wid, plant_spec in plants.items():
+            for wid, plant_spec in HOLDOUT_WORLDS.items():
                 d = root / f"s{seed}" / wid
                 plant.build_snapshot(d, seed=seed, tickers=plant.TICKERS,
                                      days=plant.DAYS, start=plant.START,
@@ -1546,13 +2088,15 @@ def phase_holdout(work: Path, strength: float, window: str,
                               "rankic_mean": {w: per[w]["metrics"][
                                   "rankic_mean"] for w in per}})
             if all_ok:
-                candidate = {}
-                for wid in plants:
+                candidate: dict[str, Any] = {}
+                for wid in HOLDOUT_WORLDS:
                     info = fingerprint(root / f"s{seed}" / wid)
-                    candidate[wid] = {"seed": seed, "plant": plants[wid],
+                    candidate[wid] = {"seed": seed,
+                                      "plant": HOLDOUT_WORLDS[wid],
                                       "manifest_hash": info.manifest_hash,
-                                      "ref_ic":
-                                      per[wid]["metrics"]["rankic_mean"]}
+                                      "pc": per[wid]}
+                # R-2(d): the empty-intersection assertion covers all
+                # THREE candidate hashes against the DYNAMIC universe.
                 violations = assert_empty_intersection(
                     {w: candidate[w]["manifest_hash"] for w in candidate},
                     universe)
@@ -1560,13 +2104,23 @@ def phase_holdout(work: Path, strength: float, window: str,
                     raise SystemExit(
                         "holdout build VOIDED at selection: "
                         + " | ".join(violations))
-                selected = {"seed": seed, "worlds": candidate}
+                selected = {"seed": seed, "worlds": candidate,
+                            "build_params": {"tickers": plant.TICKERS,
+                                             "days": plant.DAYS,
+                                             "start": plant.START},
+                            "seeds_scanned": sum(
+                                1 for r in scan_rows
+                                if not r.get("skipped"))}
                 break
     if selected is None:
-        raise SystemExit(f"holdout build: no seed passed all gates within "
-                         f"[20, {scan_bound}] — widen scan_bound is a "
-                         "pre-registered act, not a silent one")
-    # materialize the selected seed into the holdout tree (fresh)
+        raise SystemExit(f"holdout build: no shared seed passed all three "
+                         f"worlds' gates within [20, {scan_bound}] — "
+                         "widen scan_bound is a pre-registered act, not a "
+                         "silent one")
+    # Materialize the selected seed into the holdout tree (fresh), then
+    # REPLAY the pc on the materialized bytes (consistency check, not a
+    # re-estimation — the frozen values come from the same deterministic
+    # evaluation path).
     for wid, spec in selected["worlds"].items():
         d = holdout / wid
         plant.build_snapshot(d, seed=spec["seed"], tickers=plant.TICKERS,
@@ -1576,63 +2130,40 @@ def phase_holdout(work: Path, strength: float, window: str,
         if info.manifest_hash != spec["manifest_hash"]:
             raise SystemExit(f"holdout build: {wid} rebuild fingerprint "
                              "drifted from the scan candidate")
+        m = plant.pc_metrics(d)
+        ok, reasons = plant.pc_gate(m, spec["plant"])
+        if m["rankic_mean"] != spec["pc"]["metrics"]["rankic_mean"]:
+            raise SystemExit(f"holdout build: {wid} pc replay drifted "
+                             f"({m['rankic_mean']} != "
+                             f"{spec['pc']['metrics']['rankic_mean']}) "
+                             "— refusing to freeze a moving value")
+        spec["pc"] = {"metrics": m, "gate_ok": ok, "gate_reasons": reasons}
     final_hashes = {w: selected["worlds"][w]["manifest_hash"]
                     for w in selected["worlds"]}
     violations = assert_empty_intersection(final_hashes, universe)
     if violations:
         raise SystemExit("holdout build VOIDED post-build: "
                          + " | ".join(violations))
-    build_id = f"holdout-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
-    manifest = {
-        "experiment": EXPERIMENT_ID, "phase": "holdout",
-        "build_id": build_id,
-        "sealed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "selected_seed": selected["seed"],
-        "seeds_scanned_this_build": sum(
-            1 for r in scan_rows if not r.get("skipped")),
-        "disabled_seeds_snapshot": sorted(disabled),
-        "universe_snapshot_sha256": universe["snapshot_sha256"],
-        "empty_intersection_assertion": {
-            "selection_time": "pass", "post_build": "pass",
-            "universe_source": ["work/plant_experiment/manifest.json",
-                                "work/rsi_evolution/"
-                                "sealed_world_register.jsonl"],
-            "candidate_hashes": final_hashes,
-        },
-        "worlds": {w: {**selected["worlds"][w], "window": window,
-                       "tickers": plant.TICKERS, "days": plant.DAYS,
-                       "role": "holdout"} for w in selected["worlds"]},
-        "ref_ic_holdout_frozen": {
-            "w_holdout": selected["worlds"]["w_holdout"]["ref_ic"],
-            "provenance": "build-time positive control, frozen here; "
-                          "the final test never re-measures it"},
-        "w0f_fp_semantics": "final-test FP = admitted factor count on w0f "
-                            "(C2 hard condition: FP = 0)",
-        "scan_rows_tail": scan_rows[-12:],
-        "window": window, "strength": strength,
-        "build_seconds": round(time.monotonic() - started, 1),
-        "read_path_blacklist": "this tree lives OUTSIDE the evolution "
-                               "tree by declaration; evolution arms never "
-                               "read it (audit replays the wall)",
-    }
-    _write_json(holdout / "holdout_manifest.json", manifest, indent=2)
-    _write_json(holdout / "pc.json",
-                {"phase": "holdout", "gates": plan["gates"],
-                 "selected_seed": selected["seed"],
-                 "scan_rows_tail": scan_rows[-24:]}, indent=2)
-    for wid, spec in selected["worlds"].items():
-        _append_jsonl(sealed_register_path(DEFAULT_WORK), {
-            "world_id": wid, "role": "holdout", "build_id": build_id,
-            "seed": spec["seed"], "manifest_hash": spec["manifest_hash"],
-            "ref_ic": spec["ref_ic"] if wid == "w_holdout" else None,
-            "source": str((holdout / "holdout_manifest.json")
-                          .relative_to(_ROOT)),
-            "appended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                         time.gmtime())})
-    print(f"[holdout] seed={selected['seed']} sealed; scanned "
-          f"{manifest['seeds_scanned_this_build']} candidates; "
+    sealed = seal_holdout_group(holdout, selected, universe, plan, window,
+                                started, require_gates=True,
+                                scan_rows=scan_rows)
+    # R-1 self-check: the face refuses to return a seal its own tripwire
+    # would refuse on the next touch.
+    report = holdout_tripwire(work)
+    if not report["ok"]:
+        raise SystemExit(
+            "holdout build self-check: tripwire failed on the just-sealed "
+            "manifest: " + " | ".join(
+                f"{c['check']}: {c['detail']}"
+                for c in report["checks"] if not c["ok"]))
+    print(f"[holdout] seed={selected['seed']} group="
+          f"{list(HOLDOUT_WORLDS)} sealed; scanned "
+          f"{sealed['manifest']['seeds_scanned_this_build']} candidates; "
           f"empty-intersection assertion pass (selection + post-build); "
-          f"ref_ic_holdout={manifest['ref_ic_holdout_frozen']['w_holdout']}")
+          f"ref_ic_H2={sealed['manifest']['ref_ic_holdout_frozen']['h2']} "
+          f"ref_ic_H3={sealed['manifest']['ref_ic_holdout_frozen']['h3']} "
+          f"w0f null-gate pass; tripwire pin "
+          f"{sealed['holdout_manifest_sha256'][:12]}… OK")
     return 0
 
 
@@ -2259,12 +2790,14 @@ def _key_scan(tree: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="EXP-RSI-EVOLUTION-01 evolution loop (ph0 anchors, "
-                    "holdout builder [scheduled face], evo loop, audit+"
-                    "seal). Deliberately NO rate-cap flags: caps come only "
-                    "from calibration.json. NO holdout build happens "
-                    "without --phase holdout WITHOUT --plan-only.")
+                    "holdout GROUP builder [scheduled face], holdout-verify "
+                    "tripwire, evo loop, audit+seal). Deliberately NO "
+                    "rate-cap flags: caps come only from calibration.json. "
+                    "NO holdout build happens without --phase holdout "
+                    "--seal.")
     ap.add_argument("--phase", required=True,
-                    choices=("ph0", "holdout", "evo", "audit"))
+                    choices=("ph0", "holdout", "holdout-verify", "evo",
+                             "audit"))
     ap.add_argument("--work", type=Path, default=DEFAULT_WORK,
                     help="experiment work tree (default work/rsi_evolution)")
     ap.add_argument("--mode", choices=("scripted", "live"), default="scripted",
@@ -2279,9 +2812,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="scripted rehearsal fixture face only: promotion "
                          "(v1 dual-dominates -> C1) or negative (all arms "
                          "dominated -> idle early stop); live mode refuses")
-    ap.add_argument("--strength", type=float, choices=(0.20, 0.30),
-                    help="holdout build-time pre-registration (required "
-                         "for the real build)")
+    ap.add_argument("--seal", action="store_true",
+                    help="holdout: run the REAL one-shot three-world "
+                         "build+seal (scheduled face, 2026-12-09 14:00 "
+                         "UTC+8; fresh tree required). Without --seal or "
+                         "--plan-only the holdout face only prints the "
+                         "plan and writes nothing")
     ap.add_argument("--window", default=plant.WINDOW,
                     help="holdout window (default: the PLANT window; the "
                          "A7 date-window change is a build-time "
@@ -2296,13 +2832,14 @@ def main(argv: list[str] | None = None) -> int:
         phase_ph0(work)
         return 0
     if args.phase == "holdout":
-        if not args.plan_only and args.strength is None:
-            raise SystemExit("holdout build requires --strength {0.20,"
-                             "0.30} (a build-time pre-registration; the "
-                             "s=0.10档 is excluded by design)")
-        return phase_holdout(DEFAULT_HOLDOUT_WORK, args.strength
-                             if args.strength else 0.20, args.window,
-                             args.plan_only)
+        if args.plan_only and args.seal:
+            raise SystemExit("--plan-only and --seal are mutually "
+                             "exclusive (plan writes nothing; seal is the "
+                             "one-shot build)")
+        return phase_holdout(DEFAULT_HOLDOUT_WORK, plan_only=args.plan_only,
+                             seal=args.seal, window=args.window)
+    if args.phase == "holdout-verify":
+        return phase_holdout_verify(DEFAULT_HOLDOUT_WORK)
     if args.phase == "evo":
         if args.mode == "live":
             # no selective stopping on the live face: the loop runs the
