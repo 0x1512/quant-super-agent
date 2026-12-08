@@ -1539,8 +1539,7 @@ def _finaltest_card_record() -> dict[str, Any]:
     FlowMapper's; this runner's assertion face syncs to the v1.0 card
     text when it lands (E-note 2: the §4.1 “主卡 §3.1-2 逐字” wording
     erratum is a card-side fix, not a code-side one)."""
-    candidates = (_ROOT / FINALTEST_CARD,
-                  _ROOT.parent / "DSA_QiYUAN2" / FINALTEST_CARD)
+    candidates = (_ROOT / FINALTEST_CARD,)
     for path in candidates:
         if path.exists():
             return {"path": FINALTEST_CARD, "resolved": str(path),
