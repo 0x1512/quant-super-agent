@@ -64,7 +64,7 @@ class Anchored(unittest.TestCase):
         if not rsi.PLANT_SEALED_MANIFEST.exists():
             raise unittest.SkipTest(
                 "sealed PLANT-01 manifest missing — the committed "
-                "anchor work/plant_experiment/manifest.json is "
+                "anchor anchors/plant-01-manifest.json is "
                 "required before the anchored faces can run")
         cls._tmp = tempfile.TemporaryDirectory(prefix="rsi-tests-")
         cls.work = Path(cls._tmp.name)

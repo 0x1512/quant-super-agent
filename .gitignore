@@ -19,10 +19,7 @@ build/
 data/
 !examples/data/
 !examples/data/**
-work/*
-!work/plant_experiment/
-work/plant_experiment/*
-!work/plant_experiment/manifest.json
+work/
 *.sqlite
 *.sqlite3
 *.db

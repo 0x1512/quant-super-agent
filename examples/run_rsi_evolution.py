@@ -142,7 +142,7 @@ DESIGN_CARD_V02_SHA256 = ("460d377c91e174108cfd1d06720283c966e467b3a9dee"
                           "3b0d3214f7c2ffcd345")
 #: The champion's amplitude anchor and the whole sealed-world universe
 #: come from the PLANT-01 sealed manifest — the ONLY anchor source.
-PLANT_SEALED_MANIFEST = _ROOT / "work" / "plant_experiment" / "manifest.json"
+PLANT_SEALED_MANIFEST = _ROOT / "anchors" / "plant-01-manifest.json"
 #: Provenance tripwire on the anchor document itself (same discipline as
 #: the calibration sha seal): a re-sealed or edited manifest refuses the
 #: runner instead of silently re-anchoring the loop.
@@ -1791,7 +1791,7 @@ def seal_holdout_group(holdout_dir: Path, selected: dict[str, Any],
         "universe_snapshot_sha256": universe["snapshot_sha256"],
         "empty_intersection_assertion": {
             "selection_time": "pass", "post_build": "pass",
-            "universe_source": ["work/plant_experiment/manifest.json",
+            "universe_source": ["anchors/plant-01-manifest.json",
                                 "work/rsi_evolution/"
                                 "sealed_world_register.jsonl"],
             "candidate_hashes": {w: worlds_out[w]["manifest_hash"]
