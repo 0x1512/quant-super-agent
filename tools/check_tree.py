@@ -59,6 +59,12 @@ ROOT_WHITELIST = {
     # tracked dir that pre-dates Phase 4; whitelisted to restore the
     # gate this file enforces
     "plans/",
+    # exactly one committed anchor under work/: the sealed PLANT-01
+    # manifest (work/plant_experiment/manifest.json, sha256-pinned by
+    # the exp-rsi-evolution-01 runner). Everything else under work/ is
+    # gitignored run residue; the whitelist line is one visible review
+    # event, by design.
+    "work/",
     # root docs (stable storefront + governance)
     "README.md", "README.zh-CN.md",
     "CONTRIBUTING.md", "LICENSE", "SECURITY.md",
