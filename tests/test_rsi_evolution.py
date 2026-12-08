@@ -551,6 +551,17 @@ class HoldoutGroupSealAndTripwire(Anchored):
 
 
 class CapSeal(Anchored):
+    # The cap mechanical seal reads the REAL calibration file — a
+    # live-run artifact (correctly gitignored, never committed). A cold
+    # checkout (CI) legitimately has none: skip with the reason rather
+    # than erroring. Where the file exists it is still verified for
+    # real, sha pin and tamper tripwire included (a tampered file is a
+    # loud error, never a skip).
+    @unittest.skipUnless(
+        rpe.CALIBRATION_PATH.exists(),
+        "cold environment: work/llmloop_live/calibration.json (the "
+        "pinned EnvSmith calibration) is a live-run artifact, absent "
+        "on a fresh checkout")
     def test_caps_enter_only_through_calibration(self):
         caps = rsi.load_caps_and_assert()
         self.assertEqual((caps["qpm_cap"], caps["max_in_flight"]),
