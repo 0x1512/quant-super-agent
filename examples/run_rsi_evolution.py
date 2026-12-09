@@ -2143,7 +2143,14 @@ def phase_holdout(work: Path, plan_only: bool = False, seal: bool = False,
     if violations:
         raise SystemExit("holdout build VOIDED post-build: "
                          + " | ".join(violations))
-    sealed = seal_holdout_group(holdout, selected, universe, plan, window,
+    # Layer contract: `work` is the holdout TREE root; seal_holdout_group
+    # resolves the manifest as <tree>/holdout/holdout_manifest.json and
+    # the tripwire replay reads snapshots at <tree>/holdout/<wid> — the
+    # same shallow layer the verify face (holdout-verify), the drill
+    # (tools/rsi_holdout_drill.py) and the tests use. Pass `holdout`
+    # here instead and the manifest lands one level deep and the
+    # tripwire reads "missing" (2026-12-09 14:00 seal interruption).
+    sealed = seal_holdout_group(work, selected, universe, plan, window,
                                 started, require_gates=True,
                                 scan_rows=scan_rows)
     # R-1 self-check: the face refuses to return a seal its own tripwire
